@@ -52,6 +52,14 @@ pub enum Request {
     Add { urls: Vec<String> },
     /// The same, each link with its own name and headers.
     Take { links: Vec<Given> },
+    /// What the browser extension found on a page this reelgene opened and
+    /// waits for (`awaiting.rs`): listed for the user, not read.
+    Offer {
+        token: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        links: Vec<Given>,
+    },
 }
 
 /// A link as handed over with `take`.
@@ -96,7 +104,20 @@ pub fn request(links: Vec<Given>) -> Request {
 pub enum Valid {
     Show,
     Add(Vec<Link>),
+    Offer(Offer),
 }
+
+/// Links found on an awaited page, for the token it was opened with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offer {
+    pub token: String,
+    /// The tab's title, as the page names its video.
+    pub title: Option<String>,
+    pub links: Vec<Link>,
+}
+
+/// Links an offer may hold: the newest a tab found.
+pub const MAX_OFFER: usize = 12;
 
 /// A link that passed the checks, plain ones with no title and no headers.
 #[derive(Debug, Clone, PartialEq)]
@@ -160,6 +181,11 @@ pub fn parse(line: &[u8]) -> Result<Valid, String> {
         Request::Show => return Ok(Valid::Show),
         Request::Add { urls } => urls.into_iter().map(Given::plain).collect(),
         Request::Take { links } => links,
+        Request::Offer {
+            token,
+            title,
+            links,
+        } => return check_offer(token, title, links).map(Valid::Offer),
     };
     if links.is_empty() || links.len() > MAX_URLS {
         return Err(format!("between 1 and {MAX_URLS} links, please"));
@@ -169,6 +195,36 @@ pub fn parse(line: &[u8]) -> Result<Valid, String> {
         .map(check_link)
         .collect::<Result<_, _>>()
         .map(Valid::Add)
+}
+
+/// An offer's checks: a token as issued, a title on one line, and links
+/// that pass as any handed-over link does.
+pub fn check_offer(
+    token: String,
+    title: Option<String>,
+    links: Vec<Given>,
+) -> Result<Offer, String> {
+    if !crate::awaiting::is_token(&token) {
+        return Err("not a token this reelgene issued".into());
+    }
+    if links.is_empty() || links.len() > MAX_OFFER {
+        return Err(format!("between 1 and {MAX_OFFER} links, please"));
+    }
+    let title = check_link(Given {
+        url: "https://title.invalid/".into(),
+        title,
+        headers: Vec::new(),
+    })?
+    .title;
+    let links = links
+        .into_iter()
+        .map(check_link)
+        .collect::<Result<_, _>>()?;
+    Ok(Offer {
+        token,
+        title,
+        links,
+    })
 }
 
 /// The checks every handed-over link passes.
@@ -479,6 +535,37 @@ mod tests {
     }
 
     #[test]
+    fn an_offer_needs_a_token_as_issued_and_links_that_pass() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let ok = parse(&line(&format!(
+            r#"{{"v":1,"cmd":"offer","token":"{token}","title":"A video",
+               "links":[{{"url":"https://cdn.example/a.m3u8?sig=x","headers":[["Referer","https://video.example/w"]]}}]}}"#
+        )));
+        let Ok(Valid::Offer(offer)) = ok else {
+            panic!("{ok:?}")
+        };
+        assert_eq!(offer.token, token);
+        assert_eq!(offer.title.as_deref(), Some("A video"));
+        assert_eq!(offer.links[0].headers.len(), 1);
+        for bad in [
+            r#""token":"guess","links":[{"url":"https://cdn.example/a.m3u8"}]"#.to_owned(),
+            format!(r#""token":"{token}","links":[]"#),
+            format!(r#""token":"{token}","links":[{{"url":"file:///etc/passwd"}}]"#),
+            format!(
+                r#""token":"{token}","title":"two
+lines","links":[{{"url":"https://cdn.example/a.m3u8"}}]"#
+            ),
+        ] {
+            let json = format!(r#"{{"v":1,"cmd":"offer",{bad}}}"#);
+            assert!(parse(json.as_bytes()).is_err(), "{json}");
+        }
+        let many: Vec<Given> = (0..=MAX_OFFER)
+            .map(|i| Given::plain(format!("https://cdn.example/{i}.m3u8")))
+            .collect();
+        assert!(check_offer(token.into(), None, many).is_err());
+    }
+
+    #[test]
     fn requests_are_checked_before_anyone_acts_on_them() {
         assert_eq!(parse(&line(r#"{"v":1,"cmd":"show"}"#)), Ok(Valid::Show));
         let add = parse(&line(
@@ -569,7 +656,7 @@ lines"}]}"#,
         let handler: Handler = Arc::new(move |v| {
             log.lock().unwrap().push(v.clone());
             match v {
-                Valid::Show => Reply::refused("no window here"),
+                Valid::Show | Valid::Offer(_) => Reply::refused("no window here"),
                 Valid::Add(_) => Reply::ok(),
             }
         });

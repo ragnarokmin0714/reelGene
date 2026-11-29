@@ -3,10 +3,7 @@
 // playlists, so the video comes first and adverts, previews and other
 // versions of it are set apart (`arrange`).
 
-import { arrange, clock } from "./sniff.js";
-
-// The native host reelgene registers (`reelgene browser install`).
-export const HOST = "io.github.ragnarokmin0714.reelgene";
+import { arrange, awaitedToken, clock, HOST } from "./sniff.js";
 
 // Firefox's `browser` returns promises everywhere; Chrome's `chrome` does in
 // Manifest V3.
@@ -113,6 +110,8 @@ async function main() {
   const [tab] = await api.tabs.query({ active: true, currentWindow: true });
   const key = `tab:${tab?.id}`;
   const links = tab ? (await api.storage.session.get(key))[key] || [] : [];
+  // A tab reelgene opened sends what it finds by itself.
+  $("awaiting").hidden = !(tab?.url && awaitedToken(tab.url));
   // Newest first until reelgene has judged them: the video playing now is
   // the last one found.
   show(links);

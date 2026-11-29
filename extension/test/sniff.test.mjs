@@ -2,12 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   arrange,
+  awaitedToken,
   classify,
   clock,
   keyOf,
+  MAX_OFFER_LINKS,
   MAX_PER_TAB,
   MIN_VIDEO_BYTES,
   nameOf,
+  offerMessage,
   originHeaders,
   remember,
   sizeOf,
@@ -95,4 +98,34 @@ test("lengths read as a clock", () => {
   assert.equal(clock(30), "0:30");
   assert.equal(clock(1453.4), "24:13");
   assert.equal(clock(3723), "1:02:03");
+});
+
+test("only a tab reelgene opened carries its token", () => {
+  const token = "0123456789abcdef0123456789abcdef";
+  assert.equal(awaitedToken(`https://video.example/watch/42#reelgene-${token}`), token);
+  assert.equal(awaitedToken(`https://video.example/watch#t=30&reelgene-${token}`), token);
+  assert.equal(awaitedToken("https://video.example/watch/42"), null);
+  assert.equal(awaitedToken(`https://video.example/watch?reelgene-${token}`), null, "not in the query");
+  assert.equal(awaitedToken("https://video.example/#reelgene-0123"), null, "not a token");
+  assert.equal(awaitedToken(`https://video.example/#xreelgene-${token}`), null);
+  assert.equal(awaitedToken("not a url"), null);
+});
+
+test("an offer holds the newest links, with no more than where they came from", () => {
+  const token = "0123456789abcdef0123456789abcdef";
+  const links = Array.from({ length: MAX_OFFER_LINKS + 3 }, (_, i) => ({
+    url: `https://cdn.example/${i}.m3u8?sig=x`,
+    referer: "https://video.example/w",
+    origin: "https://video.example",
+    kind: "playlist",
+    name: `${i}`,
+    cookie: "never",
+  }));
+  const message = offerMessage(token, "A video", links);
+  assert.equal(message.cmd, "offer");
+  assert.equal(message.token, token);
+  assert.equal(message.title, "A video");
+  assert.equal(message.links.length, MAX_OFFER_LINKS);
+  assert.equal(message.links.at(-1).url, links.at(-1).url, "the newest kept");
+  assert.deepEqual(Object.keys(message.links[0]).sort(), ["origin", "referer", "url"]);
 });

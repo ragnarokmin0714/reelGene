@@ -184,7 +184,7 @@ fn summary(t: &Text, playlist: &Playlist) -> String {
 }
 
 /// `1:02:03`, `24:13`, `0:15`.
-fn clock(secs: f64) -> String {
+pub(super) fn clock(secs: f64) -> String {
     let s = secs.round() as u64;
     let (h, m, s) = (s / 3600, s % 3600 / 60, s % 60);
     match h {

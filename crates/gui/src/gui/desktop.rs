@@ -20,7 +20,7 @@ use reelgene_app::places::Places;
 use reelgene_app::schedule::Schedule;
 use reelgene_app::settings::Settings;
 use reelgene_core::cookies::{self, Summary};
-use reelgene_core::detect::Link;
+use reelgene_core::detect::{self, Link, LinkKind};
 use reelgene_core::engine::{Discovery, Engine, EpisodeId, Event, QualityOption, Status};
 use reelgene_core::store::NewJob;
 use reelgene_core::tools::{self, YtDlpTool};
@@ -81,6 +81,7 @@ pub(crate) enum YtTask {
 #[derive(Default)]
 pub(crate) struct Stash {
     pub grabbed: Vec<Grabbed>,
+    pub pages: Vec<super::PageWait>,
     /// The clipboard took a playlist's text.
     pub playlist: bool,
     pub waiting: VecDeque<Waiting>,
@@ -119,6 +120,8 @@ pub(crate) struct Desktop {
     /// Holds the queue outside the download hours; set once started.
     schedule: Mutex<Option<Schedule>>,
     reading: AtomicUsize,
+    /// Pages opened in the browser for the extension to look at.
+    awaiting: Mutex<reelgene_app::awaiting::Awaiting>,
     running: AtomicBool,
     /// Outside the download hours, as the engine last said.
     held: AtomicBool,
@@ -180,6 +183,7 @@ impl Desktop {
             clipboard: Mutex::new(None),
             sound: Mutex::new(sound),
             reading: AtomicUsize::new(0),
+            awaiting: Mutex::default(),
             running: AtomicBool::new(running),
             held: AtomicBool::new(false),
             closed_to_tray: AtomicBool::new(false),
@@ -415,7 +419,7 @@ impl Desktop {
         lock(&self.browser_state).clone()
     }
 
-    #[cfg(all(test, feature = "screenshots"))]
+    #[cfg(test)]
     pub(crate) fn set_browser_state(&self, state: BrowserState) {
         *lock(&self.browser_state) = state;
     }
@@ -498,6 +502,7 @@ impl Desktop {
         *lock(&self.window) = None;
         let mut kept = lock(&self.stash);
         kept.grabbed.extend(stash.grabbed);
+        kept.pages.extend(stash.pages);
         kept.playlist |= stash.playlist;
         kept.waiting.extend(stash.waiting);
         kept.warnings.extend(stash.warnings);
@@ -541,7 +546,37 @@ impl Desktop {
                 }
                 None => Reply::refused("it is closing"),
             },
+            Valid::Offer(offer) => match weak.upgrade() {
+                Some(me) => me.offered(offer),
+                None => Reply::refused("it is closing"),
+            },
         })
+    }
+
+    /// Wait for `page` (`awaiting.rs`): the link to open in the browser,
+    /// whose fragment carries the token the extension sends back.
+    pub fn await_page(&self, page: &Url) -> Result<Url, String> {
+        lock(&self.awaiting).open(page, std::time::Instant::now())
+    }
+
+    /// The extension's finds on an awaited page: measured as the popup's are,
+    /// then listed in the window. A token not issued here, or too old, is
+    /// refused, and nothing it brought is looked at.
+    fn offered(self: &Arc<Self>, offer: handoff::Offer) -> Reply {
+        let Some(page) = lock(&self.awaiting).page(&offer.token, std::time::Instant::now()) else {
+            return Reply::refused("reelgene is not waiting for that page");
+        };
+        let me = Arc::clone(self);
+        self.rt.spawn(async move {
+            let found = found(me.engine.http(), offer.links).await;
+            let _ = me.tx.send(Msg::Offered {
+                page,
+                title: offer.title,
+                found,
+            });
+            me.wake();
+        });
+        Reply::ok()
     }
 
     pub fn tray_commands(&self) -> Vec<TrayCmd> {
@@ -615,7 +650,7 @@ impl Desktop {
     }
 
     /// A handed-over link may bring its name and the headers it needs.
-    fn read_as(self: &Arc<Self>, link: handoff::Link) {
+    pub(crate) fn read_as(self: &Arc<Self>, link: handoff::Link) {
         self.reading.fetch_add(1, Ordering::Relaxed);
         let me = Arc::clone(self);
         let settings = self.settings();
@@ -645,6 +680,17 @@ impl Desktop {
                             url,
                             result: Ok(Box::new((d, qualities))),
                         }
+                    }
+                }
+                // A page's player may build its playlist's link in scripts,
+                // which only a browser runs; no route gets past DRM.
+                Err(e)
+                    if detect::classify(&url) == LinkKind::Page
+                        && !matches!(e, reelgene_core::error::Error::Drm(_)) =>
+                {
+                    Msg::NoVideo {
+                        url,
+                        error: e.to_string(),
                     }
                 }
                 Err(e) => Msg::Discovered {
@@ -830,4 +876,49 @@ mod tests {
             "nothing happened"
         );
     }
+}
+
+/// A link the extension found on an awaited page, measured.
+#[derive(Debug, Clone)]
+pub(crate) struct Found {
+    pub link: handoff::Link,
+    pub secs: Option<f64>,
+    pub live: bool,
+    /// An advert, a preview or another version, by `sift`.
+    pub aside: bool,
+}
+
+/// Playlists are measured together, as the popup has them measured; video
+/// files are taken as they come.
+async fn found(http: &reelgene_core::http::Http, links: Vec<handoff::Link>) -> Vec<Found> {
+    let playlists: Vec<handoff::Link> = links
+        .iter()
+        .filter(|l| detect::classify(&l.url) == LinkKind::Playlist)
+        .cloned()
+        .collect();
+    let judged = if playlists.is_empty() {
+        Vec::new()
+    } else {
+        reelgene_app::browser::measure(http, &playlists).await
+    };
+    let mut judged = playlists
+        .iter()
+        .map(|l| &l.url)
+        .zip(judged)
+        .collect::<Vec<_>>();
+    links
+        .into_iter()
+        .map(|link| {
+            let at = judged.iter().position(|(url, _)| **url == link.url);
+            let judge = at.map(|i| judged.remove(i).1);
+            Found {
+                secs: judge.as_ref().and_then(|j| j.secs),
+                live: judge.as_ref().is_some_and(|j| j.live),
+                aside: judge
+                    .as_ref()
+                    .is_some_and(|j| matches!(j.verdict, "version" | "short" | "advert")),
+                link,
+            }
+        })
+        .collect()
 }

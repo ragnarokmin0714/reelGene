@@ -25,7 +25,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use url::Url;
 
-/// The host name the extension asks for (`HOST` in `extension/popup.js`).
+/// The host name the extension asks for (`HOST` in `extension/sniff.js`).
 pub const HOST: &str = "io.github.ragnarokmin0714.reelgene";
 /// Derived from the public key in `extension/manifest.json`.
 pub const EXTENSION_ID: &str = "fdhdafcfibgpogbnmablonggapohkggm";
@@ -547,8 +547,18 @@ struct Envelope {
 #[serde(tag = "cmd", rename_all = "lowercase")]
 enum Ask {
     Hello,
-    Add { links: Vec<Seen> },
-    Measure { links: Vec<Seen> },
+    Add {
+        links: Vec<Seen>,
+    },
+    Measure {
+        links: Vec<Seen>,
+    },
+    Offer {
+        token: String,
+        #[serde(default)]
+        title: Option<String>,
+        links: Vec<Seen>,
+    },
 }
 
 /// A link as the extension saw it.
@@ -572,6 +582,9 @@ pub enum Asked {
     Add(Vec<Given>),
     /// How long do these playlists play, and which look like adverts?
     Measure(Vec<handoff::Link>),
+    /// What a tab reelgene opened turned up (`awaiting.rs`), sent by
+    /// itself: only for a tab whose address carries reelgene's token.
+    Offer(handoff::Offer),
 }
 
 /// Playlists measured at once: the popup asks for the ones it lists.
@@ -606,6 +619,14 @@ pub fn parse(message: &[u8]) -> Result<Asked, String> {
                 .map(|seen| handoff::check_link(given(seen)))
                 .collect::<Result<_, _>>()?;
             Ok(Asked::Measure(links))
+        }
+        Ask::Offer {
+            token,
+            title,
+            links,
+        } => {
+            let links = links.into_iter().map(given).collect();
+            handoff::check_offer(token, title, links).map(Asked::Offer)
         }
     }
 }
@@ -741,12 +762,12 @@ mod tests {
             manifest["browser_specific_settings"]["gecko"]["id"],
             FIREFOX_ID
         );
-        let popup =
-            std::str::from_utf8(EXTENSION.iter().find(|(p, _)| *p == "popup.js").unwrap().1)
+        let sniff =
+            std::str::from_utf8(EXTENSION.iter().find(|(p, _)| *p == "sniff.js").unwrap().1)
                 .unwrap();
         assert!(
-            popup.contains(&format!("\"{HOST}\"")),
-            "popup.js asks for HOST"
+            sniff.contains(&format!("\"{HOST}\"")),
+            "the extension asks for HOST"
         );
         // Every file the manifest and the pages name is built in.
         for (path, _) in EXTENSION {
@@ -847,6 +868,19 @@ mod tests {
             vec![r#"{"url":"https://cdn.example/a.m3u8"}"#; MAX_MEASURE + 1].join(",")
         );
         assert!(parse(many.as_bytes()).is_err());
+        // An offer: its links become headers as any other's, never cookies.
+        let token = "0123456789abcdef0123456789abcdef";
+        let offer = format!(
+            r#"{{"v":1,"cmd":"offer","token":"{token}","title":"A video","links":[{{"url":"https://cdn.example/a.m3u8","referer":"https://site.example/w","cookie":"x"}}]}}"#
+        );
+        let Ok(Asked::Offer(offer)) = parse(offer.as_bytes()) else {
+            panic!("an offer");
+        };
+        assert_eq!(offer.token, token);
+        assert_eq!(
+            offer.links[0].headers,
+            [("Referer".to_owned(), "https://site.example/w".to_owned())]
+        );
         assert!(
             parse(br#"{"v":1,"cmd":"measure","links":[{"url":"file:///etc/passwd"}]}"#).is_err()
         );
@@ -854,6 +888,7 @@ mod tests {
             &br#"{"v":1,"cmd":"add","links":[{"url":"file:///etc/passwd"}]}"#[..],
             br#"{"v":1,"cmd":"add","links":[]}"#,
             br#"{"v":2,"cmd":"hello"}"#,
+            br#"{"v":1,"cmd":"offer","token":"guessed","links":[{"url":"https://cdn.example/a.m3u8"}]}"#,
             br#"{"v":1,"cmd":"rm"}"#,
         ] {
             assert!(parse(bad).is_err(), "{}", String::from_utf8_lossy(bad));

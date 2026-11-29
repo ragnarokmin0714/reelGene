@@ -1,6 +1,9 @@
 // What counts as a video link among the requests a page makes. Pure
 // functions, so they run under `node --test` as well as in the browser.
 
+// The native host reelgene registers (`reelgene browser install`).
+export const HOST = "io.github.ragnarokmin0714.reelgene";
+
 const PLAYLIST_TYPES = [
   "application/vnd.apple.mpegurl",
   "application/x-mpegurl",
@@ -139,4 +142,43 @@ export function clock(secs) {
   const [h, m, r] = [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60];
   const two = (n) => String(n).padStart(2, "0");
   return h ? `${h}:${two(m)}:${two(r)}` : `${m}:${two(r)}`;
+}
+
+// A page reelgene opened and waits for carries `reelgene-<token>` in its
+// fragment (reelgene's `awaiting.rs`); a fragment never reaches the server.
+const MARK = /(?:^|&)reelgene-([0-9a-f]{32})(?=&|$)/;
+
+/// The token in a tab's address, or `null` for every tab reelgene did not
+/// open: those are never sent anywhere by themselves.
+export function awaitedToken(url) {
+  try {
+    const hash = new URL(url).hash.slice(1);
+    return hash.match(MARK)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// How long a tab is offered from after reelgene opened it; reelgene stops
+// waiting then too.
+export const AWAIT_MS = 30 * 60 * 1000;
+// Offers one tab makes at most, as its player loads more.
+export const MAX_OFFERS = 20;
+// Links one offer holds: the newest the tab found.
+export const MAX_OFFER_LINKS = 12;
+
+/// The message that hands a waited-for tab's links back to reelgene: the
+/// newest ones, each with only the Referer and Origin it was sent with.
+export function offerMessage(token, title, links) {
+  return {
+    v: 1,
+    cmd: "offer",
+    token,
+    title: title || undefined,
+    links: links.slice(-MAX_OFFER_LINKS).map((l) => ({
+      url: l.url,
+      referer: l.referer,
+      origin: l.origin,
+    })),
+  };
 }

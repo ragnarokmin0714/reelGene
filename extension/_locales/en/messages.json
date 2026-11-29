@@ -19,5 +19,6 @@
   "asideTitle": { "message": "Probably adverts, previews or another version ($COUNT$)", "placeholders": { "count": { "content": "$1" } } },
   "advertNote": { "message": "short: probably an advert or preview" },
   "versionNote": { "message": "another version of the video above" },
-  "live": { "message": "live" }
+  "live": { "message": "live" },
+  "awaiting": { "message": "reelgene opened this page: videos found here are sent to its list by themselves." }
 }

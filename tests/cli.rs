@@ -550,6 +550,29 @@ fn the_extension_queues_links_with_the_referer_they_need() {
     );
 }
 
+/// Only a running reelgene holds the token a page was opened with: with
+/// none, an offer is refused and nothing is queued for later.
+#[test]
+fn an_offer_with_no_reelgene_open_is_refused() {
+    use serde_json::json;
+    let home = Home::new("native-offer");
+    let (out, answers) = as_browser(
+        &home,
+        EXTENSION,
+        &[json!({ "v": 1, "cmd": "offer",
+            "token": "0123456789abcdef0123456789abcdef",
+            "links": [{ "url": "https://cdn.example/b.m3u8" }] })],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(answers[0]["ok"], false, "{answers:?}");
+    assert!(
+        answers[0]["error"].as_str().unwrap().contains("not open"),
+        "{answers:?}"
+    );
+    let out = home.run(&["list"]);
+    assert!(!text(&out).contains("b.m3u8"), "{}", text(&out));
+}
+
 #[test]
 fn the_extension_hears_which_playlists_look_like_adverts() {
     use serde_json::json;
@@ -660,12 +683,29 @@ fn the_extension_hands_links_to_the_reelgene_running() {
                 "title": "A Page",
                 "referer": "https://site.example/watch",
             }] }),
+            serde_json::json!({ "v": 1, "cmd": "offer",
+                "token": "0123456789abcdef0123456789abcdef",
+                "title": "A Page",
+                "links": [{
+                    "url": "https://cdn.example/b.m3u8?sig=x",
+                    "referer": "https://site.example/watch",
+                }] }),
         ],
     );
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(answers[0]["running"], true, "{answers:?}");
     assert_eq!(answers[1]["running"], true, "{answers:?}");
-    let Valid::Add(links) = &seen.lock().unwrap()[0] else {
+    assert_eq!(answers[2]["ok"], true, "{answers:?}");
+    // One look at what arrived: a guard held across a second lock would
+    // wait on itself.
+    let seen = seen.lock().unwrap().clone();
+    // An offer reaches the window as one, for it to check the token.
+    let Valid::Offer(offer) = &seen[1] else {
+        panic!("{seen:?}")
+    };
+    assert_eq!(offer.token, "0123456789abcdef0123456789abcdef");
+    assert_eq!(offer.links[0].headers.len(), 1);
+    let Valid::Add(links) = &seen[0] else {
         panic!("{seen:?}")
     };
     assert_eq!(links[0].title.as_deref(), Some("A Page"));

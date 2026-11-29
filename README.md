@@ -238,14 +238,29 @@ Setting it up, once:
    folder. Firefox forgets such an add-on when it closes, so this is done
    again after each restart until a signed version is published.
 
-The extension comes with reelgene and is updated with it; a portable copy
-that moves to another folder is found again the next time its window opens.
+The extension comes with reelgene and is updated with it: after updating
+reelgene, press the reload button on the extension's card in the browser's
+Extensions page (Firefox: load it again). A portable copy that moves to
+another folder is found again the next time its window opens.
 **Remove** in Settings (or `reelgene browser remove`) undoes step 1; remove
 the extension in the browser yourself.
 
-What it does not do: it sends nothing until you click, keeps its list only in
-the browser's memory for the open tab, and never passes cookies or sign-in
-headers, so a video that needs your session cannot be downloaded this way.
+**When reelgene finds no video on a page.** Some players build the video's
+address in scripts, which only a browser runs, so reelgene cannot see it.
+Such a page stays in the detected links as *No video found here*, with
+**Open in browser**: reelgene opens it in your default browser, with a
+one-time token in the address's `#` part (which never reaches the site).
+Press play there; the extension sees the token and sends what that tab
+plays back to reelgene by itself, a few seconds after the requests settle.
+The finds join the detected links with the page's title and their length,
+adverts marked and kept out of **Add all**. Nothing is queued until you
+press **+**. Other tabs are never sent; reelgene takes only tokens it gave
+out in the last half hour; with reelgene closed, nothing happens.
+
+What it does not do: from any other tab it sends nothing until you click,
+keeps its list only in the browser's memory for the open tab, and never
+passes cookies or sign-in headers, so a video that needs your session
+cannot be downloaded this way.
 Signed links can expire within minutes: send a link while the page is
 playing. DRM-protected video is refused, as everywhere in reelgene.
 

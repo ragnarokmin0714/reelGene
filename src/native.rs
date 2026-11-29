@@ -59,6 +59,39 @@ async fn answer(message: &[u8]) -> Answer {
         },
         Ok(Asked::Add(links)) => add(links).await.unwrap_or_else(Answer::refused),
         Ok(Asked::Measure(links)) => measure(&links).await.unwrap_or_else(Answer::refused),
+        Ok(Asked::Offer(offer)) => offer_to_window(offer).await.unwrap_or_else(Answer::refused),
+    }
+}
+
+/// Only the reelgene that opened the page holds its token: with none
+/// running, there is nobody to offer the links to, and nothing is queued.
+async fn offer_to_window(offer: reelgene_app::handoff::Offer) -> Result<Answer, String> {
+    let places = Places::detect()?;
+    if !running()? {
+        return Err("reelgene is not open: it waits for a page only while it runs".into());
+    }
+    let endpoint = handoff::endpoint(&places.data_dir)
+        .ok_or("reelgene is running but cannot be reached from here")?;
+    let request = handoff::Request::Offer {
+        token: offer.token,
+        title: offer.title,
+        links: offer
+            .links
+            .into_iter()
+            .map(|l| Given {
+                url: l.url.into(),
+                title: l.title,
+                headers: l.headers,
+            })
+            .collect(),
+    };
+    match handoff::send(&endpoint, &request).await? {
+        Reply { ok: true, .. } => Ok(Answer {
+            ok: true,
+            running: Some(true),
+            ..Answer::default()
+        }),
+        Reply { error, .. } => Err(error.unwrap_or_else(|| "refused".into())),
     }
 }
 

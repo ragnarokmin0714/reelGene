@@ -19,6 +19,10 @@ serde_json.workspace = true
 log.workspace = true
 # Local time for log lines and reports; std has none.
 jiff = "0.2.38"
+# The token a page opened in the browser is awaited by (`awaiting.rs`):
+# unguessable, so the operating system's generator. Already in the build
+# through egui.
+getrandom = "0.3.4"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [

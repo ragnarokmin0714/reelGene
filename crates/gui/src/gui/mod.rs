@@ -55,6 +55,18 @@ pub(crate) enum Msg {
         result: Result<(String, reelgene_core::store::QualityNote), String>,
     },
     Links(Vec<Link>),
+    /// A web page whose video could not be found from here; the browser
+    /// may find it (not said for DRM, which no route gets past).
+    NoVideo {
+        url: Url,
+        error: String,
+    },
+    /// What the extension found on a page opened for it, measured.
+    Offered {
+        page: Url,
+        title: Option<String>,
+        found: Vec<desktop::Found>,
+    },
     /// The clipboard took a playlist's text.
     PlaylistCopied,
     /// A pasted playlist checked: for the try numbered so.
@@ -85,6 +97,29 @@ pub(crate) struct Grabbed {
     pub link: Link,
     /// Being read right now.
     pub busy: bool,
+    /// Sent back by the browser extension from a page reelgene opened.
+    pub from_browser: Option<FromBrowser>,
+}
+
+/// What the extension said of a link, and what measuring it found.
+pub(crate) struct FromBrowser {
+    /// The tab's title: the video's name, as the page gives it.
+    pub title: Option<String>,
+    /// The Referer and Origin its requests carried.
+    pub headers: Vec<(String, String)>,
+    pub secs: Option<f64>,
+    pub live: bool,
+    /// An advert, a preview or another version of the video, by `sift`.
+    pub aside: bool,
+}
+
+/// A page reelgene found no video on: it can be opened in the browser,
+/// where the extension sees what its player loads.
+pub(crate) struct PageWait {
+    pub url: Url,
+    pub error: String,
+    /// Opened, and waited for (`awaiting.rs`).
+    pub opened: bool,
 }
 
 pub(crate) enum Dialog {
@@ -129,6 +164,9 @@ pub(crate) enum Action {
     Open(Dialog),
     Close,
     Add(NewJob),
+    /// Open a page no video was found on in the browser, and wait for it.
+    OpenInBrowser(usize),
+    DismissPage(usize),
     /// Ask for a finished file's new name.
     OpenRename(EpisodeId, PathBuf),
     /// Rename it as the open window says.
@@ -182,6 +220,10 @@ pub struct Gui {
     pub(crate) grabbed: Vec<Grabbed>,
     /// The clipboard took a playlist's text, said among the detected links.
     pub(crate) copied_playlist: bool,
+    /// Pages with no video found, to open in the browser.
+    pub(crate) pages: Vec<PageWait>,
+    /// The browser, replaced in tests.
+    pub(crate) open_url: fn(&str),
     /// The name of the video last added from a pasted playlist.
     pub(crate) last_paste: Option<paste::Last>,
     pub(crate) dialog: Option<Dialog>,
@@ -226,6 +268,8 @@ impl Gui {
             input: String::new(),
             grabbed: stash.grabbed,
             copied_playlist: stash.playlist,
+            pages: stash.pages,
+            open_url: reelgene_app::platform::open_url,
             last_paste: None,
             dialog: None,
             waiting: stash.waiting,
@@ -357,12 +401,30 @@ impl Gui {
                     Err(e) => self.toast(e, true),
                 }
             }
+            Msg::NoVideo { url, error } => {
+                self.grabbed.retain(|g| g.link.url != url);
+                // Whether the extension is set up, to say so on the row.
+                self.desktop.refresh_browser();
+                match self.pages.iter_mut().find(|p| p.url == url) {
+                    Some(page) => page.error = error,
+                    None => self.pages.push(PageWait {
+                        url,
+                        error,
+                        opened: false,
+                    }),
+                }
+            }
+            Msg::Offered { page, title, found } => self.offered(&page, title, found),
             Msg::Links(links) => {
                 for link in links {
                     let known = self.model.has_source(&net::redact(&link.url))
                         || self.grabbed.iter().any(|g| g.link.url == link.url);
                     if !known {
-                        self.grabbed.push(Grabbed { link, busy: false });
+                        self.grabbed.push(Grabbed {
+                            link,
+                            busy: false,
+                            from_browser: None,
+                        });
                     }
                 }
             }
@@ -497,12 +559,43 @@ impl Gui {
             Action::Grab(i) => {
                 if let Some(g) = self.grabbed.get_mut(i).filter(|g| !g.busy) {
                     g.busy = true;
-                    self.desktop.read(g.link.url.clone());
+                    match &g.from_browser {
+                        // With the page's name and the headers its CDN wants.
+                        Some(b) => self.desktop.read_as(reelgene_app::handoff::Link {
+                            url: g.link.url.clone(),
+                            title: b.title.clone(),
+                            headers: b.headers.clone(),
+                        }),
+                        None => self.desktop.read(g.link.url.clone()),
+                    }
+                }
+            }
+            Action::OpenInBrowser(i) => {
+                if let Some(page) = self.pages.get_mut(i) {
+                    match self.desktop.await_page(&page.url) {
+                        Ok(marked) => {
+                            page.opened = true;
+                            (self.open_url)(marked.as_str());
+                        }
+                        Err(e) => self.toast(e, true),
+                    }
+                }
+            }
+            Action::DismissPage(i) => {
+                if i < self.pages.len() {
+                    self.pages.remove(i);
                 }
             }
             Action::GrabAll => {
                 for i in 0..self.grabbed.len() {
-                    self.act(Action::Grab(i));
+                    // Not what the browser's finds set aside as adverts.
+                    let aside = self.grabbed[i]
+                        .from_browser
+                        .as_ref()
+                        .is_some_and(|b| b.aside);
+                    if !aside {
+                        self.act(Action::Grab(i));
+                    }
                 }
             }
             Action::Dismiss(i) => {
@@ -512,6 +605,7 @@ impl Gui {
             }
             Action::DismissAll => {
                 self.grabbed.retain(|g| g.busy);
+                self.pages.clear();
                 self.copied_playlist = false;
             }
             Action::Reveal(path) => reelgene_app::platform::reveal(&path),
@@ -615,6 +709,46 @@ impl Gui {
                 }
             }
             Action::DismissCopied => self.copied_playlist = false,
+        }
+    }
+
+    /// The extension's finds for a page: listed with the detected links,
+    /// the video first, adverts and other versions after it. Never queued
+    /// by themselves: a page could have read its own token and sent these.
+    /// A tab offers again as it finds more; what is listed already stays.
+    fn offered(&mut self, page: &Url, title: Option<String>, found: Vec<desktop::Found>) {
+        self.pages.retain(|p| p.url != *page);
+        let mut new = 0;
+        for f in found {
+            if let Some(g) = self.grabbed.iter_mut().find(|g| g.link.url == f.link.url) {
+                if let Some(b) = &mut g.from_browser {
+                    (b.secs, b.live, b.aside) = (f.secs, f.live, f.aside);
+                }
+                continue;
+            }
+            new += 1;
+            let url = f.link.url;
+            self.grabbed.push(Grabbed {
+                link: Link {
+                    kind: detect::classify(&url),
+                    private: net::is_private(&url),
+                    url,
+                },
+                busy: false,
+                from_browser: Some(FromBrowser {
+                    title: f.link.title.or_else(|| title.clone()),
+                    headers: f.link.headers,
+                    secs: f.secs,
+                    live: f.live,
+                    aside: f.aside,
+                }),
+            });
+        }
+        // The video ahead of what was set aside; otherwise as found.
+        self.grabbed
+            .sort_by_key(|g| g.from_browser.as_ref().is_some_and(|b| b.aside));
+        if new > 0 {
+            self.toast((self.t.browser_found)(new), false);
         }
     }
 
@@ -822,6 +956,7 @@ impl Drop for Gui {
         }
         self.desktop.detach(Stash {
             grabbed: std::mem::take(&mut self.grabbed),
+            pages: std::mem::take(&mut self.pages),
             playlist: self.copied_playlist,
             waiting,
             warnings: Vec::new(),

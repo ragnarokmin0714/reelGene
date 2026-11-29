@@ -366,6 +366,8 @@ fn take_handed(app: &App, engine: &Engine) -> Option<Handed> {
     );
     let handler: handoff::Handler = Arc::new(move |request| match request {
         Valid::Show => Reply::refused("it runs in a terminal and has no window to show"),
+        // Only the window opens pages in the browser and waits for them.
+        Valid::Offer(_) => Reply::refused("it runs in a terminal and waits for no page"),
         Valid::Add(links) => {
             for link in links {
                 counter.fetch_add(1, Ordering::SeqCst);

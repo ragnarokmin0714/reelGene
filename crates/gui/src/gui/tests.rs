@@ -575,6 +575,104 @@ fn a_finished_file_is_renamed_from_its_row() {
     assert!(h.query_all_by_label("My Show-03").count() >= 2);
 }
 
+static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn record_opened(url: &str) {
+    OPENED.lock().unwrap().push(url.to_owned());
+}
+
+/// A page whose player only a browser runs: reelgene opens it there with a
+/// token, and lists (never queues) what the extension sends back with it.
+#[test]
+fn a_page_with_no_video_is_opened_in_the_browser_and_its_finds_are_listed() {
+    use reelgene_app::handoff::{Link as Handed, Offer, Valid};
+    let env = env("browser-page");
+    let mut h = window(&env, english());
+    h.state_mut().gui().open_url = record_opened;
+    let base = serve(HashMap::from([
+        ("/watch/42", b"<html><body>a player built by scripts</body></html>".to_vec()),
+        (
+            "/v/abc/index.m3u8",
+            b"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:5.000,\nabc0.ts\n#EXTINF:5.000,\nabc1.ts\n#EXT-X-ENDLIST\n"
+                .to_vec(),
+        ),
+        ("/v/abc/abc0.ts", ts_piece(1)),
+        ("/v/abc/abc1.ts", ts_piece(2)),
+    ]));
+    let page = format!("{base}/watch/42");
+    h.get_by_role(egui::accesskit::Role::TextInput).focus();
+    settle(&mut h);
+    h.get_by_role(egui::accesskit::Role::TextInput)
+        .type_text(&page);
+    settle(&mut h);
+    h.get_by_label(EN.add).click();
+    // Without the extension set up, the row says where to set it up.
+    until(&mut h, "the page to be found wanting", |h| {
+        h.query_by_label(EN.needs_extension).is_some()
+    });
+    h.state_mut()
+        .desktop
+        .set_browser_state(super::desktop::BrowserState {
+            status: Some(Ok(reelgene_app::browser::Status {
+                extension_dir: env.dir.join("browser-extension"),
+                extension_current: true,
+                browsers: vec![("Chromium", reelgene_app::browser::Registration::Here)],
+            })),
+            busy: false,
+        });
+    settle(&mut h);
+    let _ = h.get_by_label(EN.page_no_video);
+
+    h.get_by_label(EN.open_in_browser).click();
+    settle(&mut h);
+    let opened = OPENED
+        .lock()
+        .unwrap()
+        .pop()
+        .expect("the browser was asked to open it");
+    let (link, token) = opened.split_once("#reelgene-").unwrap();
+    assert_eq!(link, page, "the page itself, the token in its fragment");
+    let _ = h.get_by_label(EN.page_waiting);
+
+    let offer = |token: &str| {
+        Valid::Offer(Offer {
+            token: token.to_owned(),
+            title: Some("A video".into()),
+            links: vec![Handed {
+                url: Url::parse(&format!("{base}/v/abc/index.m3u8?sig=x")).unwrap(),
+                title: None,
+                headers: vec![("Referer".into(), page.clone())],
+            }],
+        })
+    };
+    let handler = h.state_mut().desktop.handoff();
+    let refused = handler(offer(&"0".repeat(32)));
+    assert!(!refused.ok, "a token not issued here");
+    assert!(handler(offer(token)).ok);
+    until(&mut h, "the find to be listed", |h| {
+        h.query_by_label_contains("A video · 0:10").is_some()
+    });
+    assert!(
+        h.query_by_label(EN.page_waiting).is_none(),
+        "the page's row gave way"
+    );
+    assert!(
+        h.state_mut().gui().model.jobs.is_empty(),
+        "listed, not queued"
+    );
+
+    // The row's own Add, after the one beside the link field.
+    h.get_all_by_label(EN.add).last().unwrap().click();
+    until(&mut h, "it to be queued", |h| {
+        h.state()
+            .gui
+            .as_ref()
+            .is_some_and(|g| !g.model.jobs.is_empty())
+    });
+    let jobs = &h.state_mut().gui().model.jobs;
+    assert_eq!(jobs[0].title, "A video", "named as the page names it");
+}
+
 #[test]
 fn a_copied_playlist_is_one_row_that_opens_its_window() {
     let env = env("pasted-copied");
@@ -1667,7 +1765,11 @@ mod screens {
                 "https://cdn.example.com/show/ep01/index.m3u8 http://192.168.1.20/movie.mp4 \
                  https://cdn.example.com/v/abc/abc2.ts?auth_key=1-2-0-ff",
             ) {
-                g.grabbed.push(Grabbed { link, busy: false });
+                g.grabbed.push(Grabbed {
+                    link,
+                    busy: false,
+                    from_browser: None,
+                });
             }
             g.toast("已加入：霸道總裁的契約新娘".into(), false);
         });
@@ -1688,6 +1790,37 @@ mod screens {
                 std::path::Path::new("/downloads/霸道總裁的契約新娘-02.mp4"),
             );
             g.dialog = Some(super::super::Dialog::Rename(Box::new(form)));
+        });
+        // A page waited for in the browser, and what the extension sent.
+        shoot("browser", Dark, "zh-TW", |g| {
+            demo(g);
+            g.pages.push(super::super::PageWait {
+                url: Url::parse("https://video.example.com/watch/42").unwrap(),
+                error: "no video found on the page".into(),
+                opened: true,
+            });
+            for (path, secs, aside) in [
+                ("v/abc/index.m3u8", 1453.0, false),
+                ("ad/pre.m3u8", 15.0, true),
+            ] {
+                let url = Url::parse(&format!("https://cdn.example.com/{path}?auth_key=1-r-0-aa"))
+                    .unwrap();
+                g.grabbed.push(Grabbed {
+                    link: detect::Link {
+                        kind: detect::classify(&url),
+                        private: false,
+                        url,
+                    },
+                    busy: false,
+                    from_browser: Some(super::super::FromBrowser {
+                        title: Some("霸道總裁的契約新娘 第3集".into()),
+                        headers: Vec::new(),
+                        secs: Some(secs),
+                        live: false,
+                        aside,
+                    }),
+                });
+            }
         });
         shoot_sized("narrow", [560.0, 460.0], Dark, "zh-TW", demo);
         for (name, theme, language) in [("paste", Dark, "zh-TW"), ("paste-light", Light, "en")] {

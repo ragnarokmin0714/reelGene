@@ -241,7 +241,25 @@ and the default profile is that folder) and on Windows to
 `HKCU\Software\<vendor>\<browser>\NativeMessagingHosts\<host>`.
 At window start `browser::refresh` rewrites the extension if it differs and
 re-points registrations whose program is gone (a moved portable folder),
-leaving ones that start another existing copy alone. Headers given to a
+leaving ones that start another existing copy alone.
+
+**When reelgene finds no video on a page, the user's browser looks**
+(Roger, 2026-11-29, chosen over a headless browser inside reelgene, which
+would run every site's scripts and adverts on the user's machine and break
+"reelgene never runs page code"). A page link whose reading fails (not for
+DRM) is listed as a `PageWait`; **Open in browser** opens it with
+`#reelgene-<token>` (`awaiting.rs`: 16 bytes from the OS generator, kept
+30 minutes, at most 32). The fragment never reaches the server. The
+extension's background notes a tab whose address carries a token, and
+offers that tab's finds by itself (`offer`, 3 s after its requests settle,
+again as more come, at most 20, the newest 12 links); a tab that offered
+and then went to another host stops. The host passes the offer to the
+running window (`handoff::Request::Offer`; the terminal refuses it), which
+checks the token, measures the playlists as the popup does (`sift`), and
+lists them among the detected links with the page's title, adverts set
+apart and left out of Add all. Nothing is queued unasked: a page can read
+its own fragment, and the worst it can do with the token is put links in
+that list. No other tab is ever sent by itself. Headers given to a
 direct link are put in its spec by `Discovery::give_headers` before the
 quality lookup, which fetches the playlist with them.
 

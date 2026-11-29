@@ -198,7 +198,7 @@ fn body(g: &Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
         .auto_shrink(false)
         .show(ui, |ui| {
             ui.add_space(4.0);
-            if !g.grabbed.is_empty() || g.copied_playlist {
+            if !g.grabbed.is_empty() || !g.pages.is_empty() || g.copied_playlist {
                 grabbed(g, ui, p, actions);
                 ui.add_space(12.0);
             }
@@ -244,7 +244,7 @@ fn grabbed(g: &Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             widgets::icon(ui, Icon::Link, 16.0, p.accent);
-            let count = g.grabbed.len() + usize::from(g.copied_playlist);
+            let count = g.grabbed.len() + g.pages.len() + usize::from(g.copied_playlist);
             ui.label(RichText::new((t.grabbed)(count)).font(theme::strong(14.0)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::button(ui, Kind::Primary, Some(Icon::Plus), t.add_all).clicked() {
@@ -271,32 +271,105 @@ fn grabbed(g: &Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
                 });
             });
         }
-        for (i, item) in g.grabbed.iter().enumerate() {
+        let extension_missing = matches!(
+            &g.desktop.browser_state().status,
+            Some(Ok(status)) if !status.any_registered()
+        );
+        for (i, page) in g.pages.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.set_min_height(ROW_H);
-                if detect::looks_like_piece(&item.link.url) {
-                    // Added, it would be those few seconds: say so first.
-                    widgets::badge(ui, t.piece, p.warning).on_hover_text(t.piece_help);
-                } else {
-                    let kind = match item.link.kind {
-                        LinkKind::Playlist => "m3u8",
-                        LinkKind::MediaFile => "video",
-                        LinkKind::Page => "page",
-                    };
-                    widgets::badge(ui, kind, p.weak);
-                }
-                let url_w = (ui.available_width() - 260.0).max(120.0);
+                widgets::badge(ui, "page", p.weak);
+                let url_w = (ui.available_width() - 420.0).max(100.0);
                 ui.allocate_ui_with_layout(
                     vec2(url_w, ROW_H),
                     Layout::left_to_right(Align::Center),
                     |ui| {
-                        // Redacted: a signed URL's query is a credential.
-                        let url = RichText::new(net::redact(&item.link.url))
+                        let url = RichText::new(net::redact(&page.url))
                             .monospace()
                             .color(p.text);
                         ui.add(Label::new(url).truncate());
                     },
                 );
+                let (note, color) = match (extension_missing, page.opened) {
+                    (true, _) => (t.needs_extension, p.warning),
+                    (false, true) => (t.page_waiting, p.accent),
+                    (false, false) => (t.page_no_video, p.weak),
+                };
+                let note = ui
+                    .add(
+                        Label::new(RichText::new(note).color(color).size(12.0))
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                    )
+                    .on_hover_text(&page.error);
+                if extension_missing && note.clicked() {
+                    actions.push(Action::OpenSettings(dialogs::Tab::Browser));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::icon_button(ui, Icon::Close, t.dismiss, None).clicked() {
+                        actions.push(Action::DismissPage(i));
+                    }
+                    let label = if page.opened {
+                        t.open_again
+                    } else {
+                        t.open_in_browser
+                    };
+                    if widgets::button(ui, Kind::Secondary, Some(Icon::Link), label)
+                        .on_hover_text(t.open_in_browser_help)
+                        .clicked()
+                    {
+                        actions.push(Action::OpenInBrowser(i));
+                    }
+                });
+            });
+        }
+        for (i, item) in g.grabbed.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.set_min_height(ROW_H);
+                match (&item.from_browser, item.link.kind) {
+                    (Some(_), _) => widgets::badge(ui, t.from_browser, p.accent),
+                    // Added, it would be those few seconds: say so first.
+                    _ if detect::looks_like_piece(&item.link.url) => {
+                        widgets::badge(ui, t.piece, p.warning).on_hover_text(t.piece_help)
+                    }
+                    (None, LinkKind::Playlist) => widgets::badge(ui, "m3u8", p.weak),
+                    (None, LinkKind::MediaFile) => widgets::badge(ui, "video", p.weak),
+                    (None, LinkKind::Page) => widgets::badge(ui, "page", p.weak),
+                };
+                let url_w = (ui.available_width() - 260.0).max(120.0);
+                ui.allocate_ui_with_layout(
+                    vec2(url_w, ROW_H),
+                    Layout::left_to_right(Align::Center),
+                    |ui| match &item.from_browser {
+                        // The page's name for it and how long it plays; the
+                        // link (redacted) on hover.
+                        Some(b) => {
+                            let mut line = b
+                                .title
+                                .clone()
+                                .unwrap_or_else(|| net::redact(&item.link.url));
+                            if b.live {
+                                line.push_str(" · live");
+                            } else if let Some(secs) = b.secs {
+                                line.push_str(" · ");
+                                line.push_str(&super::paste::clock(secs));
+                            }
+                            let color = if b.aside { p.weak } else { p.text };
+                            ui.add(Label::new(RichText::new(line).color(color)).truncate())
+                                .on_hover_text(net::redact(&item.link.url));
+                        }
+                        None => {
+                            // Redacted: a signed URL's query is a credential.
+                            let url = RichText::new(net::redact(&item.link.url))
+                                .monospace()
+                                .color(p.text);
+                            ui.add(Label::new(url).truncate());
+                        }
+                    },
+                );
+                if item.from_browser.as_ref().is_some_and(|b| b.aside) {
+                    widgets::badge(ui, t.maybe_advert, p.warning);
+                }
                 if item.link.private {
                     widgets::badge(ui, t.private_link, p.warning);
                 }
