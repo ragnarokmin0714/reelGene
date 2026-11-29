@@ -225,15 +225,20 @@ line, and attaches no console: stdout is the message pipe, which is why
 reads hosts from `~/.mozilla/native-messaging-hosts/` or
 `HKCU\Software\Mozilla\NativeMessagingHosts\<host>` (its own manifest file,
 `<host>.firefox.json`), runs `background.scripts` where Chrome runs the
-`service_worker` (one manifest serves both; Chrome 121+), shows Referer
+`service_worker`, and gets its own manifest (`manifest.firefox.json`,
+written to `firefox/` in the extension's folder): Chrome 159 lists
+`background.scripts` as an error on the card in Developer mode, though it
+works, so each manifest holds only its browser's keys and a test keeps the
+rest equal. Firefox shows Referer
 without `extraHeaders` and refuses that option, so the scripts test for
 it; both use `globalThis.browser ?? chrome` with promises. A
 message is a native-endian u32 length and JSON, capped at 64 KiB; `hello`
 says whether a reelgene runs, `add` hands the links to it (`take`) or, with
 none running, queues them as `reelgene add` would. The extension's files
-are built into the program (`browser::EXTENSION`, `include_bytes!`) and
+are built into the program (`browser::extension()`, `include_bytes!`) and
 written to `<data>/browser-extension` by `install`, so the two are always
-one version; the user loads that folder unpacked once. Host manifests go to
+one version; the user loads that folder unpacked once (Firefox: its
+`firefox/manifest.json`). Host manifests go to
 `~/.config/<browser>/NativeMessagingHosts/` on Linux (only for browsers
 whose folder exists; Chromium really reads `<profile dir>/NativeMessagingHosts`,
 and the default profile is that folder) and on Windows to

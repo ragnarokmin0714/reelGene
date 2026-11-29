@@ -1018,7 +1018,10 @@ fn browser(action: Option<BrowserCmd>) -> Result<ExitCode, String> {
         println!(
             "\nextension    {dir}\n\nIn the browser, once: open its Extensions page (chrome://extensions,\n\
              edge://extensions), turn on Developer mode, choose \"Load unpacked\" and\n\
-             pick the folder above. Play a video, then click reelgene's button."
+             pick the folder above. Firefox: open about:debugging#/runtime/this-firefox,\n\
+             choose \"Load Temporary Add-on…\" and pick manifest.json in the folder's\n\
+             firefox folder (again after each restart). Play a video, then click\n\
+             reelgene's button."
         );
     } else {
         println!("\nextension    {dir} is out of date: reelgene browser install");

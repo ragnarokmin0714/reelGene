@@ -13,7 +13,10 @@
 //!
 //! The extension's files are built into the program and written out by
 //! `install`, so the extension is always the program's own version; loading
-//! it is the user's one step in the browser ("Load unpacked").
+//! it is the user's one step in the browser ("Load unpacked"). Each browser
+//! gets a manifest with only the keys it knows: Chrome flags a Firefox key
+//! such as `background.scripts` as an error on the extension's card, though
+//! it works. Chrome's copy is the folder itself, Firefox's is in `firefox/`.
 //!
 //! From the browser come only a link, the page's title, and the Referer and
 //! Origin its request carried: never cookies or authorization, which stay in
@@ -27,13 +30,15 @@ use url::Url;
 
 /// The host name the extension asks for (`HOST` in `extension/sniff.js`).
 pub const HOST: &str = "io.github.ragnarokmin0714.reelgene";
-/// Derived from the public key in `extension/manifest.json`.
+/// Derived from the public key in `extension/manifest.json` (Chrome's).
 pub const EXTENSION_ID: &str = "fdhdafcfibgpogbnmablonggapohkggm";
 /// Firefox's name for the extension: `browser_specific_settings.gecko.id`
-/// in `extension/manifest.json`.
+/// in `extension/manifest.firefox.json`.
 pub const FIREFOX_ID: &str = "reelgene@ragnarokmin0714.github.io";
 /// Where the extension's files are written, in the data folder.
 pub const EXTENSION_DIR: &str = "browser-extension";
+/// Firefox's copy, within that folder.
+pub const FIREFOX_DIR: &str = "firefox";
 
 /// What the browser passes as the first argument when it starts a host.
 pub fn origin() -> String {
@@ -50,9 +55,14 @@ macro_rules! embed {
     };
 }
 
-/// The extension as built into this program: path within its folder, bytes.
-pub const EXTENSION: &[(&str, &[u8])] = &[
-    ("manifest.json", embed!("manifest.json")),
+/// Chrome's manifest, which Edge, Brave, Vivaldi and Chromium read too.
+const MANIFEST: &[u8] = embed!("manifest.json");
+/// Firefox's manifest: the same extension, its own keys.
+const FIREFOX_MANIFEST: &[u8] = embed!("manifest.firefox.json");
+
+/// The extension's other files, the same for every browser: path within its
+/// folder, bytes.
+const FILES: &[(&str, &[u8])] = &[
     ("background.js", embed!("background.js")),
     ("sniff.js", embed!("sniff.js")),
     ("popup.html", embed!("popup.html")),
@@ -71,6 +81,18 @@ pub const EXTENSION: &[(&str, &[u8])] = &[
     ("icons/48.png", embed!("icons/48.png")),
     ("icons/128.png", embed!("icons/128.png")),
 ];
+
+/// Everything written into the extension's folder: path within it, bytes.
+/// Chrome's copy first, then Firefox's in `FIREFOX_DIR`.
+pub fn extension() -> impl Iterator<Item = (String, &'static [u8])> {
+    let chrome = std::iter::once(("manifest.json", MANIFEST))
+        .chain(FILES.iter().copied())
+        .map(|(path, bytes)| (path.to_owned(), bytes));
+    let firefox = std::iter::once(("manifest.json", FIREFOX_MANIFEST))
+        .chain(FILES.iter().copied())
+        .map(|(path, bytes)| (format!("{FIREFOX_DIR}/{path}"), bytes));
+    chrome.chain(firefox)
+}
 
 /// Which kind of host manifest a browser reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,12 +217,12 @@ pub fn is_ours(caller: &str) -> bool {
 
 /// Write the extension's files into `dir`, replacing older ones.
 pub fn write_extension(dir: &Path) -> io::Result<()> {
-    for (path, bytes) in EXTENSION {
+    for (path, bytes) in extension() {
         let to = dir.join(path);
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        if std::fs::read(&to).ok().as_deref() != Some(*bytes) {
+        if std::fs::read(&to).ok().as_deref() != Some(bytes) {
             std::fs::write(&to, bytes)?;
         }
     }
@@ -208,9 +230,7 @@ pub fn write_extension(dir: &Path) -> io::Result<()> {
 }
 
 fn extension_current(dir: &Path) -> bool {
-    EXTENSION
-        .iter()
-        .all(|(path, bytes)| std::fs::read(dir.join(path)).ok().as_deref() == Some(*bytes))
+    extension().all(|(path, bytes)| std::fs::read(dir.join(path)).ok().as_deref() == Some(bytes))
 }
 
 /// This program, as a browser should start it.
@@ -747,7 +767,7 @@ mod tests {
 
     #[test]
     fn the_extension_and_the_program_agree() {
-        let manifest: serde_json::Value = serde_json::from_slice(EXTENSION[0].1).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(MANIFEST).unwrap();
         // Chromium's extension ID: the first 128 bits of the key's SHA-256,
         // written with the letters a to p.
         let key = base64(manifest["key"].as_str().unwrap());
@@ -758,19 +778,20 @@ mod tests {
             .map(|n| char::from(b'a' + n))
             .collect();
         assert_eq!(id, EXTENSION_ID);
+        let firefox: serde_json::Value = serde_json::from_slice(FIREFOX_MANIFEST).unwrap();
         assert_eq!(
-            manifest["browser_specific_settings"]["gecko"]["id"],
+            firefox["browser_specific_settings"]["gecko"]["id"],
             FIREFOX_ID
         );
         let sniff =
-            std::str::from_utf8(EXTENSION.iter().find(|(p, _)| *p == "sniff.js").unwrap().1)
-                .unwrap();
+            std::str::from_utf8(FILES.iter().find(|(p, _)| *p == "sniff.js").unwrap().1).unwrap();
         assert!(
             sniff.contains(&format!("\"{HOST}\"")),
             "the extension asks for HOST"
         );
-        // Every file the manifest and the pages name is built in.
-        for (path, _) in EXTENSION {
+        // Every file built in is one of the extension's, and the pages the
+        // manifests name are among them.
+        for (path, _) in FILES {
             assert!(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("../../extension")
@@ -779,8 +800,38 @@ mod tests {
             );
         }
         for page in ["background.js", "popup.html"] {
-            assert!(EXTENSION.iter().any(|(p, _)| *p == page));
+            assert!(FILES.iter().any(|(p, _)| *p == page));
         }
+        let written: Vec<String> = extension().map(|(path, _)| path).collect();
+        assert!(written.contains(&"manifest.json".to_owned()));
+        assert!(written.contains(&format!("{FIREFOX_DIR}/manifest.json")));
+        assert!(written.contains(&format!("{FIREFOX_DIR}/background.js")));
+    }
+
+    /// The two manifests are one extension: they differ only in the keys a
+    /// single browser reads, and each has no key meant for the other, which
+    /// Chrome shows as an error on the extension's card.
+    #[test]
+    fn the_manifests_differ_only_by_browser() {
+        let mut chrome: serde_json::Value = serde_json::from_slice(MANIFEST).unwrap();
+        let mut firefox: serde_json::Value = serde_json::from_slice(FIREFOX_MANIFEST).unwrap();
+        assert_eq!(
+            chrome["background"],
+            serde_json::json!({ "service_worker": "background.js", "type": "module" })
+        );
+        assert_eq!(
+            firefox["background"],
+            serde_json::json!({ "scripts": ["background.js"], "type": "module" })
+        );
+        let chrome = chrome.as_object_mut().unwrap();
+        let firefox = firefox.as_object_mut().unwrap();
+        for key in ["background", "key", "minimum_chrome_version"] {
+            chrome.remove(key);
+        }
+        for key in ["background", "browser_specific_settings"] {
+            firefox.remove(key);
+        }
+        assert_eq!(chrome, firefox);
     }
 
     fn base64(s: &str) -> Vec<u8> {
@@ -975,6 +1026,10 @@ mod tests {
         assert!(!extension_current(&dir));
         write_extension(&dir).unwrap();
         assert!(extension_current(&dir));
+        let manifest = |path: &str| std::fs::read(dir.join(path)).unwrap();
+        assert_eq!(manifest("manifest.json"), MANIFEST);
+        assert_eq!(manifest("firefox/manifest.json"), FIREFOX_MANIFEST);
+        assert!(dir.join("firefox/_locales/zh_TW/messages.json").is_file());
         std::fs::write(dir.join("popup.js"), "old").unwrap();
         assert!(!extension_current(&dir));
         write_extension(&dir).unwrap();

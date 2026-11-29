@@ -234,9 +234,9 @@ Setting it up, once:
    `edge://extensions`), turn on **Developer mode**, choose **Load unpacked**
    and pick that folder (Settings shows it, and **Open extension folder**
    opens it). In Firefox, open `about:debugging#/runtime/this-firefox`,
-   choose **Load Temporary Add-on…** and pick `manifest.json` in that
-   folder. Firefox forgets such an add-on when it closes, so this is done
-   again after each restart until a signed version is published.
+   choose **Load Temporary Add-on…** and pick `manifest.json` in its
+   `firefox` folder. Firefox forgets such an add-on when it closes, so this
+   is done again after each restart until a signed version is published.
 
 The extension comes with reelgene and is updated with it: after updating
 reelgene, press the reload button on the extension's card in the browser's
