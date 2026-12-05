@@ -500,9 +500,49 @@ fn as_browser(
     as_chrome_starts(home, program, origin, messages)
 }
 
-/// Chrome on Windows adds the window to put a dialog over; other systems
-/// get the origin alone.
+/// As Chrome starts the host its manifest names. On Windows that is
+/// through cmd.exe, as Chrome and Edge do unless the
+/// NativeHostsExecutablesLaunchDirectly policy is set: `%COMSPEC% /d /c`,
+/// the manifest's path (quoted only with a space, as Chrome's command line
+/// does), the origin and the window to put a dialog over, in the program's
+/// folder. cmd.exe cannot start the verbatim `\\?\` path older versions
+/// wrote there, and the browser said only "Error when communicating with the
+/// native messaging host". Other systems start it directly with the origin.
 fn as_chrome_starts(
+    home: &Home,
+    program: &Path,
+    origin: &str,
+    messages: &[serde_json::Value],
+) -> (Output, Vec<serde_json::Value>) {
+    #[cfg(windows)]
+    {
+        use reelgene_app::browser::{Family, manifest, program_path};
+        use std::os::windows::process::CommandExt;
+        let written = manifest(&program_path(program).unwrap(), Family::Chromium);
+        let json: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let path = PathBuf::from(json["path"].as_str().unwrap());
+        let shown = path.display().to_string();
+        let quoted = if shown.contains(' ') {
+            format!("\"{shown}\"")
+        } else {
+            shown
+        };
+        let comspec = std::env::var_os("COMSPEC").map_or_else(
+            || PathBuf::from(r"C:\Windows\System32\cmd.exe"),
+            PathBuf::from,
+        );
+        let mut cmd = home.program(&comspec, &[]);
+        cmd.raw_arg(format!("/d /c {quoted} {origin} --parent-window=0"))
+            .current_dir(path.parent().unwrap());
+        run_host(cmd, messages)
+    }
+    #[cfg(not(windows))]
+    run_host(home.program(program, &[origin]), messages)
+}
+
+/// As a browser starts the host without cmd.exe: Firefox, and Chrome or
+/// Edge under the policy.
+fn as_started_directly(
     home: &Home,
     program: &Path,
     origin: &str,
@@ -741,8 +781,9 @@ fn only_our_extension_is_answered() {
     assert_eq!(answers[0]["ok"], false);
 }
 
-/// The program as released, run as Chrome runs a host: started directly
-/// with two pipes, one process for each message. Only when
+/// The program as released, run as Chrome runs a host (`as_chrome_starts`:
+/// through cmd.exe on Windows, by the path its manifest would name) and
+/// once directly, one process for each message. Only when
 /// `REELGENE_SHIPPED` names the file (the release workflow sets it): on
 /// Windows a release build is a GUI program, which the debug build the
 /// other tests start is not.
@@ -770,6 +811,14 @@ fn the_shipped_program_answers_the_browser() {
     let hello = ask(json!({ "v": 1, "cmd": "hello" }));
     assert_eq!(hello["ok"], true, "{hello}");
     assert_eq!(hello["running"], false, "{hello}");
+    let (out, direct) = as_started_directly(
+        &home,
+        &program,
+        EXTENSION,
+        &[json!({ "v": 1, "cmd": "hello" })],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(direct, std::slice::from_ref(&hello), "{}", text(&out));
     // A tag's build says the tag's version.
     if let Ok(version) = std::env::var("REELGENE_VERSION") {
         assert_eq!(hello["version"], version.as_str(), "{hello}");
@@ -787,7 +836,7 @@ fn the_shipped_program_answers_the_browser() {
     let log = home.log();
     assert_eq!(
         log.matches("started by the browser as ").count(),
-        3,
+        4,
         "{log}"
     );
     assert!(log.contains(": 1 queued for the next start"), "{log}");

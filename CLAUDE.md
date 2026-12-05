@@ -22,8 +22,11 @@ for later is in `ROADMAP.md`.
   reduced motion, Mark of the Web, the hand-off pipe, toasts, explorer
   `/select`) is type-checked by a Windows-target clippy with a stub C
   compiler and tested by CI. Roger has used the release candidates on
-  Windows since rc.12 (2026-11-14); his Chrome's "Error when communicating
-  with the native messaging host" (2026-11-29) is still unexplained.
+  Windows since rc.12 (2026-11-14). His Chrome's "Error when communicating
+  with the native messaging host" (2026-11-29) was the host manifest's
+  verbatim `\\?\` path, which cmd.exe cannot start (found 2026-12-05 from
+  an rc.22 report: registrations all "this program", no host lines ever);
+  fixed in rc.23, not yet confirmed on his machine.
 - **The window is seen in pictures, not on a desktop.** The kittest
   screenshots (`--features screenshots`) and, on 2026-12-05, the real
   binary on a private Xvfb display (Mesa EGL, software GL) with Chinese
@@ -229,7 +232,10 @@ and replaying a site's sign-in is not reelgene's business. The extension's
 ID is fixed by the public key in its manifest (the private key was thrown
 away; a store version would get its own ID); `allowed_origins` names only
 it and `native::run` checks the origin argument again. The browser starts
-the very executable with that origin as its first argument; Firefox passes
+the very executable with that origin as its first argument (Chrome and
+Edge on Windows through `%COMSPEC% /d /c`, in the program's folder, unless
+the `NativeHostsExecutablesLaunchDirectly` policy is set; direct launch is
+behind an off-by-default flag); Firefox passes
 the host manifest's path and the extension's ID instead
 (`browser::called_by_extension`; `main` checks before parsing a command
 line, and attaches no console: stdout is the message pipe, which is why
@@ -241,9 +247,18 @@ process), each message with its outcome (`describe`/`outcome`: links
 redacted, no titles), read and write failures and panics. The release
 workflow runs `the_shipped_program_answers_the_browser` against the
 Windows exe it is about to publish (`REELGENE_SHIPPED`; a release build is
-a GUI program there, the tests' debug build is not), started directly with
-pipes, origin and `--parent-window=0`, one process a message, as Chrome
-does; a failure stops the release. Firefox knows the extension by
+a GUI program there, the tests' debug build is not), one process a
+message, as Chrome does: through cmd.exe by the path its manifest would
+name (`as_chrome_starts`, which every host test on Windows CI uses), and
+once directly; a failure stops the release. That path is
+`browser::program_path`: canonical, so copies compare equal, but never the
+verbatim `\\?\C:\…` form `canonicalize` returns on Windows, which cmd.exe
+cannot start: up to rc.22 it took the pipes, failed, and Chrome said only
+the error above, with no host line in the log. `plain` keeps a path
+verbatim only where the plain form would name something else (past
+MAX_PATH, trailing dots or spaces, reserved names); an old registration
+naming this copy verbatim (`names_this`) is rewritten by `refresh`, not
+reported as another copy. Firefox knows the extension by
 `browser_specific_settings.gecko.id` (`FIREFOX_ID`, `allowed_extensions`),
 reads hosts from `~/.mozilla/native-messaging-hosts/` or
 `HKCU\Software\Mozilla\NativeMessagingHosts\<host>` (its own manifest file,

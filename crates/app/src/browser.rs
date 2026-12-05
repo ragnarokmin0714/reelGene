@@ -235,7 +235,60 @@ fn extension_current(dir: &Path) -> bool {
 
 /// This program, as a browser should start it.
 pub fn this_program() -> io::Result<PathBuf> {
-    std::env::current_exe()?.canonicalize()
+    program_path(&std::env::current_exe()?)
+}
+
+/// `exe` as browsers are told to start it: canonical, so two spellings of
+/// one copy compare equal, but never in the verbatim `\\?\` form
+/// `canonicalize` gives on Windows. Chrome and Edge start a host through
+/// cmd.exe (unless a policy says otherwise), and cmd.exe cannot start such
+/// a path: it took the pipes, failed, and the browser said only "Error when
+/// communicating with the native messaging host" (up to 0.1.0-rc.22).
+pub fn program_path(exe: &Path) -> io::Result<PathBuf> {
+    let canonical = exe.canonicalize()?;
+    Ok(match canonical.to_str().and_then(plain) {
+        Some(p) => PathBuf::from(p),
+        None => canonical,
+    })
+}
+
+/// `\\?\C:\x` as `C:\x`, `\\?\UNC\host\share\x` as `\\host\share\x`;
+/// `None` for any other path, and for one the plain form would change:
+/// past `MAX_PATH`, or with a name Windows trims or reserves there.
+fn plain(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    let plain = match rest.strip_prefix(r"UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => {
+            let b = rest.as_bytes();
+            let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+            drive.then(|| rest.to_owned())?
+        }
+    };
+    // MAX_PATH counts the closing NUL.
+    if plain.encode_utf16().count() >= 260 {
+        return None;
+    }
+    let reserved = |name: &str| {
+        let stem = name.split('.').next().unwrap_or_default().trim_end();
+        let upper = stem.to_ascii_uppercase();
+        matches!(
+            upper.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.as_bytes()[3].is_ascii_digit())
+    };
+    let odd = rest.split('\\').skip(1).any(|name| {
+        name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.ends_with('.')
+            || name.ends_with(' ')
+            || name.contains('/')
+            || reserved(name)
+    });
+    (!odd).then_some(plain)
 }
 
 /// What is registered now, for this program in `data_dir`.
@@ -278,7 +331,8 @@ pub fn remove(data_dir: &Path) -> io::Result<Vec<&'static str>> {
 
 /// At start-up: once set up, keep it working. The extension's files follow
 /// this program's version, and a registration whose program is gone (a
-/// portable folder that moved) is pointed here. One that starts another
+/// portable folder that moved) or that names this one by the verbatim path
+/// older versions wrote (`program_path`) is pointed here. One that starts another
 /// program that still exists is left alone: that copy is someone's choice.
 /// Those are returned, for the window to say so: an older copy left in a
 /// downloads folder keeps answering the extension otherwise, unseen.
@@ -294,25 +348,37 @@ pub fn refresh(data_dir: &Path) -> io::Result<Vec<(&'static str, PathBuf)>> {
     let gone: Vec<&str> = status
         .browsers
         .iter()
-        .filter(|(_, r)| matches!(r, Registration::Elsewhere(p) if !p.exists()))
+        .filter(
+            |(_, r)| matches!(r, Registration::Elsewhere(p) if !p.exists() || names_this(p, &exe)),
+        )
         .map(|(name, _)| *name)
         .collect();
     if !gone.is_empty() {
         os::register(data_dir, &exe, |b| gone.contains(&b.name))?;
     }
-    Ok(others(&status))
+    Ok(others(&status, &exe))
 }
 
 /// The browsers that start another reelgene that is still there.
-pub fn others(status: &Status) -> Vec<(&'static str, PathBuf)> {
+pub fn others(status: &Status, exe: &Path) -> Vec<(&'static str, PathBuf)> {
     status
         .browsers
         .iter()
         .filter_map(|(name, r)| match r {
-            Registration::Elsewhere(p) if p.exists() => Some((*name, p.clone())),
+            Registration::Elsewhere(p) if p.exists() && !names_this(p, exe) => {
+                Some((*name, p.clone()))
+            }
             _ => None,
         })
         .collect()
+}
+
+/// Whether a manifest's `path` is `exe` in another spelling: the verbatim
+/// one older versions wrote.
+pub fn names_this(path: &Path, exe: &Path) -> bool {
+    path.to_str()
+        .and_then(plain)
+        .is_some_and(|p| Path::new(&p) == exe)
 }
 
 /// The program a host manifest names, if it reads as ours.
@@ -1050,8 +1116,45 @@ mod tests {
                 ("Vivaldi", Registration::NoBrowser),
             ],
         };
-        assert_eq!(others(&status), [("Chrome", old)]);
+        let exe = root.join("reelgene");
+        assert_eq!(others(&status, &exe), [("Chrome", old)]);
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn browsers_are_given_a_path_cmd_can_start() {
+        assert_eq!(
+            plain(r"\\?\C:\Users\r\Downloads\reelgene\reelgene.exe").as_deref(),
+            Some(r"C:\Users\r\Downloads\reelgene\reelgene.exe")
+        );
+        assert_eq!(
+            plain(r"\\?\UNC\nas\apps\reelgene.exe").as_deref(),
+            Some(r"\\nas\apps\reelgene.exe")
+        );
+        // Already plain, or another system's path: as it is.
+        assert_eq!(plain(r"C:\Users\r\reelgene.exe"), None);
+        assert_eq!(plain("/opt/reelgene/reelgene"), None);
+        // Kept verbatim where the plain form would name something else.
+        for verbatim in [
+            r"\\?\C:\odd.\reelgene.exe",
+            r"\\?\C:\odd \reelgene.exe",
+            r"\\?\C:\con\reelgene.exe",
+            r"\\?\C:\LPT1.txt\reelgene.exe",
+            r"\\?\Volume{0b2a}\reelgene.exe",
+            r"\\?\GLOBALROOT\Device\x.exe",
+        ] {
+            assert_eq!(plain(verbatim), None, "{verbatim}");
+        }
+        let long = format!(r"\\?\C:\{}\reelgene.exe", "a".repeat(250));
+        assert_eq!(plain(&long), None);
+        // An old registration of this very copy is this copy, not another.
+        let exe = Path::new(r"C:\Users\r\reelgene.exe");
+        assert!(names_this(Path::new(r"\\?\C:\Users\r\reelgene.exe"), exe));
+        assert!(!names_this(
+            Path::new(r"\\?\C:\Users\r\old\reelgene.exe"),
+            exe
+        ));
+        assert!(!names_this(exe, exe), "the same spelling is Here, not this");
     }
 
     #[test]

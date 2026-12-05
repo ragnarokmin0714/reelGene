@@ -82,7 +82,8 @@ const HOST_LINES: usize = 60;
 fn browser_section(out: &mut String, data_dir: &Path) {
     use crate::browser::{self, Registration};
     let _ = writeln!(out, "\n== browser extension");
-    match browser::this_program() {
+    let exe = browser::this_program();
+    match &exe {
         Ok(exe) => {
             let _ = writeln!(out, "this program  {}", exe.display());
         }
@@ -90,6 +91,7 @@ fn browser_section(out: &mut String, data_dir: &Path) {
             let _ = writeln!(out, "this program  unknown: {e}");
         }
     }
+    let this = |p: &Path| exe.as_ref().is_ok_and(|exe| browser::names_this(p, exe));
     match browser::status(data_dir) {
         Ok(status) => {
             let _ = writeln!(
@@ -107,6 +109,11 @@ fn browser_section(out: &mut String, data_dir: &Path) {
                     Registration::NoBrowser => continue,
                     Registration::Absent => "not set up".to_owned(),
                     Registration::Here => "starts this program".to_owned(),
+                    Registration::Elsewhere(p) if this(p) => format!(
+                        "starts this program by a \\\\?\\ path, which cmd.exe cannot start \
+                         (rewritten at the window's next start): {}",
+                        p.display()
+                    ),
                     Registration::Elsewhere(p) if p.exists() => {
                         format!("starts ANOTHER reelgene: {}", p.display())
                     }

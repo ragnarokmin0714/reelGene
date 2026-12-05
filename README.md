@@ -260,7 +260,10 @@ starts another reelgene (an older copy left in another folder), the window
 says so when it opens, and the report says *starts ANOTHER reelgene*:
 press **Set up again** in Settings → Browser of the reelgene you use, then
 reload the extension. If there are no host lines at the time of the error,
-the browser started some other program too.
+the browser started some other program too. Up to 0.1.0-rc.22 on Windows,
+that was always so: Chrome and Edge start the program through cmd.exe,
+which could not start the path reelgene gave them; 0.1.0-rc.23 gives a
+plain one and corrects the old registration when its window opens.
 
 **When reelgene finds no video on a page.** Some players build the video's
 address in scripts, which only a browser runs, so reelgene cannot see it.
