@@ -15,7 +15,7 @@ use reelgene_core::engine::{
 use reelgene_core::hls::Quality;
 use reelgene_core::http::HttpConfig;
 use reelgene_core::paths::DEFAULT_TEMPLATE;
-use reelgene_core::resolver::EpisodeRef;
+use reelgene_core::resolver::{EpisodeRef, ItemKind};
 use reelgene_core::store::NewJob;
 use reelgene_core::tools::{YtDlpConfig, YtDlpTool};
 use serde_json::json;
@@ -170,6 +170,7 @@ impl Harness {
                 index: 1,
                 title: "ep01".into(),
                 hint: json!({}),
+                kind: ItemKind::Video,
             }],
             episode_count: 1,
             out_dir: self.out(),
@@ -807,6 +808,32 @@ async fn a_web_page_instead_of_a_segment_is_refused_after_fresh_links() {
         !h.out().join("Test Drama").exists(),
         "nothing saved from it"
     );
+}
+
+/// A picture's link may name no format, or another; its bytes do.
+#[tokio::test]
+async fn a_picture_is_named_by_its_bytes_not_its_link() {
+    let cdn = FakeCdn::start().await;
+    let jpeg = b"\xFF\xD8\xFF\xE0\0\x10JFIF\0\x01picture".to_vec();
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\x01".to_vec();
+    let other = b"\0\x01\x02 neither a picture nor a page".to_vec();
+    cdn.serve("/image", jpeg.clone());
+    cdn.serve("/clip.mp4", png.clone());
+    cdn.serve("/photo.webp", other.clone());
+    let mut h = harness("pictures").await;
+    let folder = h.out().join("Test Drama");
+    for (path, saved, bytes) in [
+        ("/image", "01 ep01.jpg", jpeg),
+        ("/clip.mp4", "01 ep01.png", png),
+        // Not one by its bytes: the link's own picture extension stays.
+        ("/photo.webp", "01 ep01.webp", other),
+    ] {
+        let url = cdn.url(path);
+        let ep = h.add(&url, &url).await;
+        let output = h.done(ep).await;
+        assert_eq!(output, folder.join(saved), "{path}");
+        assert_eq!(std::fs::read(output).unwrap(), bytes, "{path}");
+    }
 }
 
 #[tokio::test]
@@ -1763,6 +1790,7 @@ async fn a_finished_file_is_renamed_in_its_folder_never_over_another() {
             index: 1,
             title: "abc".into(),
             hint: json!({}),
+            kind: ItemKind::Video,
         }],
         episode_count: 1,
         out_dir: h.out(),
@@ -1841,6 +1869,7 @@ async fn a_taken_name_keeps_both_unless_replacing_was_chosen() {
             index: 1,
             title: "abc".into(),
             hint: json!({}),
+            kind: ItemKind::Video,
         }],
         episode_count: 1,
         out_dir: out.clone(),

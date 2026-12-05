@@ -85,6 +85,60 @@ pub struct EpisodeRef {
     pub title: String,
     /// The per-episode half of the recipe (an id, a path fragment, …).
     pub hint: Value,
+    /// What the item is, as far as the resolver knows: the window and the
+    /// command line count pictures as pictures. The saved file's extension
+    /// is decided from its bytes, whatever this says.
+    pub kind: ItemKind,
+}
+
+/// A video, or one picture of a post (a post of pictures, or pictures and
+/// videos mixed, is a job of such items, saved under the post's name).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ItemKind {
+    #[default]
+    Video,
+    Picture,
+}
+
+/// What a job's items are called: episodes, pictures when all of them are,
+/// items when the two are mixed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Items {
+    Episodes,
+    Pictures,
+    Mixed,
+}
+
+impl Items {
+    /// As the queue stores it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Episodes => "episodes",
+            Self::Pictures => "pictures",
+            Self::Mixed => "mixed",
+        }
+    }
+
+    /// Anything unknown counts as episodes, as every job before posts did.
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "pictures" => Self::Pictures,
+            "mixed" => Self::Mixed,
+            _ => Self::Episodes,
+        }
+    }
+
+    pub fn of(episodes: &[EpisodeRef]) -> Self {
+        let pictures = episodes
+            .iter()
+            .filter(|e| e.kind == ItemKind::Picture)
+            .count();
+        match pictures {
+            0 => Self::Episodes,
+            n if n == episodes.len() => Self::Pictures,
+            _ => Self::Mixed,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -222,6 +276,27 @@ mod tests {
     use super::*;
     use crate::engine::Discovery;
 
+    #[test]
+    fn a_post_is_called_by_what_it_holds() {
+        let item = |kind| EpisodeRef {
+            index: 1,
+            title: String::new(),
+            hint: Value::Null,
+            kind,
+        };
+        let (video, picture) = (item(ItemKind::Video), item(ItemKind::Picture));
+        assert_eq!(Items::of(std::slice::from_ref(&video)), Items::Episodes);
+        assert_eq!(
+            Items::of(&[picture.clone(), picture.clone()]),
+            Items::Pictures
+        );
+        assert_eq!(Items::of(&[picture, video]), Items::Mixed);
+        for items in [Items::Episodes, Items::Pictures, Items::Mixed] {
+            assert_eq!(Items::parse(items.as_str()), items);
+        }
+        assert_eq!(Items::parse("something newer"), Items::Episodes);
+    }
+
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
     }
@@ -256,6 +331,7 @@ mod tests {
                     index: i as i64 + 1,
                     title: (*t).into(),
                     hint: Value::Null,
+                    kind: ItemKind::Video,
                 })
                 .collect(),
         }

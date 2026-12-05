@@ -12,6 +12,7 @@ use reelgene_core::engine::{
 };
 use reelgene_core::http::Http;
 use reelgene_core::net;
+use reelgene_core::resolver::Items;
 use reelgene_core::tools::{self as yt, YtDlpTool};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
@@ -521,13 +522,15 @@ pub async fn add(
             None => app.settings.template_for(job.is_single()).to_owned(),
         };
         let (count, title) = (job.episodes.len(), job.title.clone());
+        let items = Items::of(&job.episodes);
         let id = engine.add(job).await.map_err(|e| e.to_string())?;
-        let told = told(note, total > 1)
+        let told = told(note, (total > 1).then_some(items))
             .map(|t| format!(" ({t})"))
             .unwrap_or_default();
         say(format!(
-            "queued [{}] {title}: {count} of {total} episode{}{told}  →  {}",
+            "queued [{}] {title}: {count} of {total} {}{}{told}  →  {}",
             id.0,
+            noun(items),
             if total == 1 { "" } else { "s" },
             out.display()
         ));
@@ -756,9 +759,23 @@ fn describe(notice: &Notice) -> String {
     }
 }
 
+/// "episode", "picture" or "item" (pictures and videos mixed).
+fn noun(items: Items) -> &'static str {
+    match items {
+        Items::Episodes => "episode",
+        Items::Pictures => "picture",
+        Items::Mixed => "item",
+    }
+}
+
 /// "1080p, about 63 MB an episode": what a job was told about its quality.
-fn told(note: reelgene_core::store::QualityNote, series: bool) -> Option<String> {
-    let each = if series { " an episode" } else { "" };
+fn told(note: reelgene_core::store::QualityNote, series: Option<Items>) -> Option<String> {
+    let each = match series {
+        None => "",
+        Some(Items::Episodes) => " an episode",
+        Some(Items::Pictures) => " a picture",
+        Some(Items::Mixed) => " an item",
+    };
     let size = note.size.map(|b| format::bytes(b as f64));
     match (note.height, size) {
         (Some(h), Some(s)) => Some(format!("{h}p, about {s}{each}")),
@@ -785,7 +802,7 @@ fn list(jobs: &[JobView]) {
         if paused > 0 {
             extra.push_str(&format!(", {paused} paused"));
         }
-        if let Some(t) = told(job.note, job.episodes.len() > 1) {
+        if let Some(t) = told(job.note, (job.episodes.len() > 1).then_some(job.items)) {
             extra.push_str(&format!(", {t}"));
         }
         println!(

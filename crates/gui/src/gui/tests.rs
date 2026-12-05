@@ -14,7 +14,7 @@ use reelgene_app::settings::Settings;
 use reelgene_core::detect;
 use reelgene_core::engine::{Engine, EngineConfig, Status};
 use reelgene_core::resolver::{
-    Ctx, Discovered, EpisodeRef, MediaKind, Registry, Resolved, Resolver,
+    Ctx, Discovered, EpisodeRef, ItemKind, MediaKind, Registry, Resolved, Resolver,
 };
 use reelgene_core::store::NewJob;
 use serde_json::{Value, json};
@@ -50,6 +50,7 @@ impl Resolver for Series {
                     index: i,
                     title: format!("Episode {i}"),
                     hint: json!({}),
+                    kind: ItemKind::Video,
                 })
                 .collect(),
         })
@@ -412,7 +413,8 @@ fn a_series_opens_the_episode_picker_and_a_range_picks_episodes() {
     let mut h = window(&env, english());
     type_link(&mut h, "https://series.test/show/1");
     until(&mut h, "the picker", |h| {
-        h.query_by_label(EN.pick_title).is_some()
+        h.query_by_label((EN.pick_title)(reelgene_core::resolver::Items::Episodes))
+            .is_some()
     });
     assert!(
         h.query_by_label("Add 5 episodes").is_some(),
@@ -1455,7 +1457,7 @@ fn all_qualities_are_ticked_and_unticked_with_one_box() {
     h.get_by_label(EN.all_qualities).click();
     settle(&mut h);
     assert!(checked(&h, "1080p") && checked(&h, "360p"));
-    let _ = h.get_by_label(&(EN.add_n)(2));
+    let _ = h.get_by_label(&(EN.add_n)(2, reelgene_core::resolver::Items::Episodes));
     assert!(checked(&h, EN.all_qualities));
     h.get_by_label(EN.all_qualities).click();
     settle(&mut h);
@@ -1482,7 +1484,8 @@ fn a_video_in_several_qualities_asks_which_and_can_take_two() {
     h.get_by_label_contains("360p").click();
     settle(&mut h);
     let _ = h.get_by_label_contains("for the 2 chosen");
-    h.get_by_label(&(EN.add_n)(2)).click();
+    h.get_by_label(&(EN.add_n)(2, reelgene_core::resolver::Items::Episodes))
+        .click();
     settle(&mut h);
     h.get_by_label(EN.start).click();
     settle(&mut h);
@@ -1624,12 +1627,13 @@ fn a_series_waiting_for_the_picker_survives_the_window_closing() {
     let mut h = open(Arc::clone(&d));
     type_link(&mut h, "https://series.test/show/1");
     until(&mut h, "the picker", |h| {
-        h.query_by_label(EN.pick_title).is_some()
+        h.query_by_label((EN.pick_title)(reelgene_core::resolver::Items::Episodes))
+            .is_some()
     });
     drop(h);
 
     let h = open(Arc::clone(&d));
-    let _ = h.get_by_label(EN.pick_title);
+    let _ = h.get_by_label((EN.pick_title)(reelgene_core::resolver::Items::Episodes));
     let _ = h.get_by_label("Add 5 episodes");
 }
 
@@ -1736,6 +1740,7 @@ mod screens {
                     height: Some(1080),
                     size: Some(63_000_000),
                 },
+                items: reelgene_core::resolver::Items::Episodes,
                 id: JobId(1),
                 title: "霸道總裁的契約新娘".into(),
                 source: "https://example.com/drama/123".into(),
@@ -1769,6 +1774,7 @@ mod screens {
             },
             JobView {
                 note: Default::default(),
+                items: reelgene_core::resolver::Items::Episodes,
                 id: JobId(2),
                 title: "Weekend trip vlog".into(),
                 source: "https://example.org/v/trip.m3u8".into(),
@@ -1967,7 +1973,7 @@ mod screens {
             },
         );
         shoot_sized("pick", [900.0, 700.0], Dark, "zh-TW", |g| {
-            use reelgene_core::resolver::{Discovered, EpisodeRef};
+            use reelgene_core::resolver::{Discovered, EpisodeRef, ItemKind};
             let found = Discovered {
                 title: "霸道總裁的契約新娘".into(),
                 spec: json!({}),
@@ -1976,6 +1982,7 @@ mod screens {
                         index: i,
                         title: format!("第{i}集"),
                         hint: json!({}),
+                        kind: ItemKind::Video,
                     })
                     .collect(),
             };
@@ -1997,7 +2004,7 @@ mod screens {
             g.dialog = Some(super::super::Dialog::Pick(Box::new(pick)));
         });
         shoot_sized("pick-told", [900.0, 700.0], Dark, "zh-TW", |g| {
-            use reelgene_core::resolver::{Discovered, EpisodeRef};
+            use reelgene_core::resolver::{Discovered, EpisodeRef, ItemKind};
             let found = Discovered {
                 title: "霸道總裁的契約新娘".into(),
                 spec: json!({}),
@@ -2006,6 +2013,7 @@ mod screens {
                         index: i,
                         title: format!("第{i}集"),
                         hint: json!({}),
+                        kind: ItemKind::Video,
                     })
                     .collect(),
             };
@@ -2025,6 +2033,30 @@ mod screens {
                 .to_vec();
             let pick =
                 super::super::dialogs::Pick::new(url, d, &g.settings, g.download_dir(), qualities);
+            g.dialog = Some(super::super::Dialog::Pick(Box::new(pick)));
+        });
+        shoot_sized("pick-post", [900.0, 560.0], Dark, "zh-TW", |g| {
+            use reelgene_core::resolver::{Discovered, EpisodeRef, ItemKind};
+            let found = Discovered {
+                title: "春日京都散步".into(),
+                spec: json!({}),
+                episodes: (1..=3)
+                    .map(|i| EpisodeRef {
+                        index: i,
+                        title: format!("春日京都散步 #{i}"),
+                        hint: json!({}),
+                        kind: ItemKind::Picture,
+                    })
+                    .collect(),
+            };
+            let d = reelgene_core::engine::Discovery {
+                resolver: "direct".into(),
+                found,
+            };
+            let url = Url::parse("https://example.com/post/123").unwrap();
+            // Files come in one quality: nothing to choose or tell.
+            let pick =
+                super::super::dialogs::Pick::new(url, d, &g.settings, g.download_dir(), Vec::new());
             g.dialog = Some(super::super::Dialog::Pick(Box::new(pick)));
         });
         shoot("settings-light", Light, "en", |g| {

@@ -7,6 +7,7 @@
 use super::meter::Meter;
 use super::{Event, Notice, Progress, Shared, Status};
 use crate::crypto;
+use crate::detect;
 use crate::error::{Error, Result};
 use crate::hls::{self, ByteRange, KeyInfo, MediaPlaylist, Playlist};
 use crate::http::{FileDownload, Transfer};
@@ -42,6 +43,7 @@ const FLUSH: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Single files keep their extension only if it is a media type: a resolver
 /// or server must not be able to drop an `.exe` into the download folder.
+/// Pictures are `detect::PICTURE_EXTS`.
 const FILE_EXTS: [&str; 10] = [
     "mp4", "m4v", "mov", "mkv", "webm", "ts", "flv", "m4a", "mp3", "aac",
 ];
@@ -591,7 +593,13 @@ impl Worker<'_> {
             segments: None,
             speed: meter.speed(),
         }));
-        let output = self.finish(&part, &file_ext(&r.url)).await?;
+        // A picture is named by what it is: its link may say nothing
+        // (`…/image?id=7`) or something else.
+        let ext = match picture_ext(&part).await {
+            Some(ext) => ext.to_owned(),
+            None => file_ext(&r.url),
+        };
+        let output = self.finish(&part, &ext).await?;
         remove_parts(&self.job.out_dir, self.ep.id).await;
         Ok(output)
     }
@@ -843,9 +851,58 @@ fn file_ext(url: &Url) -> String {
     let path = url.path().to_ascii_lowercase();
     path.rsplit_once('.')
         .map(|(_, e)| e)
-        .filter(|e| FILE_EXTS.contains(e))
+        .filter(|e| FILE_EXTS.contains(e) || detect::PICTURE_EXTS.contains(e))
         .unwrap_or("mp4")
         .to_owned()
+}
+
+/// The picture format a file's first bytes announce, if any.
+async fn picture_ext(path: &Path) -> Option<&'static str> {
+    use tokio::io::AsyncReadExt;
+    let mut f = tokio::fs::File::open(path).await.ok()?;
+    let mut head = [0; 16];
+    let n = f.read(&mut head).await.ok()?;
+    picture_format(&head[..n])
+}
+
+fn picture_format(head: &[u8]) -> Option<&'static str> {
+    match head {
+        [0xFF, 0xD8, 0xFF, ..] => Some("jpg"),
+        [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, ..] => Some("png"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("gif"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => Some("webp"),
+        // An ISO media file whose brand is a still AVIF; MP4s share the box.
+        [
+            _,
+            _,
+            _,
+            _,
+            b'f',
+            b't',
+            b'y',
+            b'p',
+            b'a',
+            b'v',
+            b'i',
+            b'f' | b's',
+            ..,
+        ] => Some("avif"),
+        _ => None,
+    }
 }
 
 /// Why the MP4 ffmpeg wrote cannot stand in for what went in, if it cannot.
@@ -943,10 +1000,26 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_is_known_by_its_first_bytes() {
+        assert_eq!(picture_format(b"\xFF\xD8\xFF\xE0\0\x10JFIF"), Some("jpg"));
+        assert_eq!(picture_format(b"\x89PNG\r\n\x1a\n\0\0"), Some("png"));
+        assert_eq!(picture_format(b"GIF89a\x01\0"), Some("gif"));
+        assert_eq!(picture_format(b"RIFF\x10\0\0\0WEBPVP8 "), Some("webp"));
+        assert_eq!(picture_format(b"\0\0\0\x1cftypavif\0\0"), Some("avif"));
+        // An MP4 shares the box, with a video brand; a WAV shares RIFF.
+        assert_eq!(picture_format(b"\0\0\0\x18ftypisom\0\0"), None);
+        assert_eq!(picture_format(b"RIFF\x10\0\0\0WAVEfmt "), None);
+        assert_eq!(picture_format(b"<svg xmlns="), None);
+        assert_eq!(picture_format(b""), None);
+    }
+
+    #[test]
     fn only_media_extensions_survive() {
         let ext = |s: &str| file_ext(&Url::parse(s).unwrap());
         assert_eq!(ext("https://cdn.example/a/clip.WEBM?x=1"), "webm");
         assert_eq!(ext("https://cdn.example/a/setup.exe"), "mp4");
         assert_eq!(ext("https://cdn.example/a/noext"), "mp4");
+        assert_eq!(ext("https://cdn.example/a/cat.PNG"), "png");
+        assert_eq!(ext("https://cdn.example/a/logo.svg"), "mp4");
     }
 }

@@ -321,6 +321,8 @@ pub struct JobView {
     pub title: String,
     /// The quality it was added with, and its size, as told to the user.
     pub note: crate::store::QualityNote,
+    /// Episodes, pictures, or both mixed: what to call them.
+    pub items: crate::resolver::Items,
     /// Redacted: no query string.
     pub source: String,
     pub out_dir: PathBuf,
@@ -1182,6 +1184,7 @@ impl Scheduler {
             id,
             title: job.title.clone(),
             note: job.note,
+            items: job.items,
             source: net::redact(&job.source),
             out_dir: job.out_dir.clone(),
             episodes: self

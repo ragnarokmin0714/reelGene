@@ -334,6 +334,7 @@ fn grabbed(g: &Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
                     }
                     (None, LinkKind::Playlist) => widgets::badge(ui, "m3u8", p.weak),
                     (None, LinkKind::MediaFile) => widgets::badge(ui, "video", p.weak),
+                    (None, LinkKind::Picture) => widgets::badge(ui, "picture", p.weak),
                     (None, LinkKind::Page) => widgets::badge(ui, "page", p.weak),
                 };
                 let url_w = (ui.available_width() - 260.0).max(120.0);
@@ -415,7 +416,7 @@ fn job_card(
             let c = job.counts();
             egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
                 .show_header(ui, |ui| {
-                    let series = job.episodes.len() > 1;
+                    let series = (job.episodes.len() > 1).then_some(job.items);
                     let told = super::note_text(t, job.note, series);
                     let title = ui.add(
                         Label::new(

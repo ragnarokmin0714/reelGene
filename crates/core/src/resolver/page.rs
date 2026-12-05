@@ -15,7 +15,7 @@
 //! The recipe is the page and the video's position on it: the page is read
 //! again before every attempt, so signed links are always fresh.
 
-use super::{Ctx, Discovered, EpisodeRef, MediaKind, Resolved, Resolver};
+use super::{Ctx, Discovered, EpisodeRef, ItemKind, MediaKind, Resolved, Resolver};
 use crate::error::{Error, Result};
 use crate::sift::{self, Verdict};
 use async_trait::async_trait;
@@ -72,6 +72,7 @@ impl Resolver for Page {
                     index: ep.index,
                     title: ep.label,
                     hint: hints[0].clone(),
+                    kind: ItemKind::Video,
                 }],
                 title: ep.series,
             });
@@ -89,6 +90,7 @@ impl Resolver for Page {
                         title.clone()
                     },
                     hint,
+                    kind: ItemKind::Video,
                 })
                 .collect(),
             title,

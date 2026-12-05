@@ -48,10 +48,10 @@ Release candidates (`v0.1.0-rc.N`) are published as pre-releases to try;
 
 ## Next
 
-- **Picture posts**: a post of one or many pictures, or pictures and videos
-  mixed, saved together under the post's name. Picture formats (JPEG, PNG,
-  WebP, AVIF) join the extensions a download may keep; the window says
-  "pictures" and "items" for such posts rather than "episodes".
+- **Picture posts** from sites: a site resolver that finds a post's
+  pictures. What they need is in place (2026-12-05): `ItemKind::Picture` on
+  each item, pictures saved by their bytes' format, posts called pictures
+  or items and named as posts in the window and the command line.
 - **Cookies for resolvers**: picture posts are often shown only to someone
   signed in. Cookie import for yt-dlp is done (`cookies.rs`, DPAPI on
   Windows); resolvers would use the same jar. On Linux the jar is a file

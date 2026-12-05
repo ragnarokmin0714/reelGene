@@ -12,7 +12,7 @@
 //! file cannot add downloads, commands or output of its own. Before every
 //! run it is checked against yt-dlp's signed releases (`tools.rs`).
 
-use super::{Ctx, Discovered, EpisodeRef, MediaKind, Resolved, Resolver};
+use super::{Ctx, Discovered, EpisodeRef, ItemKind, MediaKind, Resolved, Resolver};
 use crate::cookies;
 use crate::error::{Error, Result};
 use crate::http::Http;
@@ -205,6 +205,7 @@ impl Resolver for YtDlp {
                     index: i as i64 + 1,
                     title: name.unwrap_or_else(|| format!("{title} #{}", i + 1)),
                     hint: json!({ "url": link.as_str() }),
+                    kind: ItemKind::Video,
                 })
                 .collect()
         } else if let Some(ep) = super::title::split_episode(&title) {
@@ -213,6 +214,7 @@ impl Resolver for YtDlp {
                 index: ep.index,
                 title: ep.label,
                 hint: json!({}),
+                kind: ItemKind::Video,
             }];
             return Ok(Discovered {
                 title: ep.series,
@@ -224,6 +226,7 @@ impl Resolver for YtDlp {
                 index: 1,
                 title: title.clone(),
                 hint: json!({}),
+                kind: ItemKind::Video,
             }]
         };
         Ok(Discovered {

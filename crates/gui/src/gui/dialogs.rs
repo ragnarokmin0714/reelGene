@@ -8,6 +8,7 @@ use reelgene_app::settings::Settings;
 use reelgene_core::engine::{Command, Discovery, EpisodeId, QualityOption};
 use reelgene_core::hls::Quality;
 use reelgene_core::paths::{self, NameVars};
+use reelgene_core::resolver::Items;
 use std::path::{Path, PathBuf};
 use url::Url;
 
@@ -156,12 +157,19 @@ impl Pick {
     fn told(&self, t: &super::text::Text) -> Option<String> {
         let (q, _) = self.qualities.first()?;
         let episodes = self.checked.iter().filter(|c| **c).count();
-        let mut text = super::note_text(t, q.note(), self.discovery.found.episodes.len() > 1)?;
+        let found = &self.discovery.found.episodes;
+        let items = self.items();
+        let mut text = super::note_text(t, q.note(), (found.len() > 1).then_some(items))?;
         if let (Some(each), true) = (q.size, episodes > 1) {
             let total = reelgene_app::format::bytes((each * episodes as u64) as f64);
-            text = format!("{text} · {}", (t.episodes_total)(&total, episodes));
+            text = format!("{text} · {}", (t.episodes_total)(&total, episodes, items));
         }
         Some(text)
+    }
+
+    /// Episodes, or a post's pictures: what the dialog calls them.
+    fn items(&self) -> Items {
+        Items::of(&self.discovery.found.episodes)
     }
 
     /// Where the first chosen episode will land, to show before adding.
@@ -593,20 +601,24 @@ fn rename_ui(
 
 fn pick_ui(t: &super::text::Text, pick: &mut Pick, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     ui.set_width(460.0);
-    ui.heading(t.pick_title);
+    ui.heading((t.pick_title)(pick.items()));
     egui::Grid::new("pick-fields")
         .num_columns(2)
         .show(ui, |ui| {
-            ui.label(t.series);
+            let post = pick.items() != Items::Episodes;
+            let name = if post { t.post } else { t.series };
+            ui.label(name);
             ui.add(egui::TextEdit::singleline(&mut pick.title).desired_width(320.0))
-                .on_hover_text(t.series);
+                .on_hover_text(name);
             ui.end_row();
-            if !pick.choosing_quality() {
+            let told = pick.told(t);
+            // Pictures have no quality to speak of: no line saying so.
+            if !pick.choosing_quality() && (told.is_some() || !post) {
                 // Decided by the settings' quality and what the site has:
                 // told, not asked.
                 ui.label(t.quality);
                 let p = super::theme::palette(ui);
-                match pick.told(t) {
+                match told {
                     Some(text) => ui.label(text),
                     None => ui.label(RichText::new(t.quality_unknown).color(p.weak)),
                 };
@@ -683,7 +695,7 @@ fn pick_ui(t: &super::text::Text, pick: &mut Pick, ui: &mut egui::Ui, actions: &
                 ui,
                 Kind::Primary,
                 Some(widgets::Icon::Plus),
-                &(t.add_n)(chosen),
+                &(t.add_n)(chosen, pick.items()),
             )
             .clicked()
             {

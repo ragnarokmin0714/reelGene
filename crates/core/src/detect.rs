@@ -22,6 +22,8 @@ pub enum LinkKind {
     Playlist,
     /// A media file by its extension (`.mp4`, `.ts`, …).
     MediaFile,
+    /// A picture by its extension (`.jpg`, `.png`, `.webp`, `.avif`, `.gif`).
+    Picture,
     /// Some other web page: only a site resolver can tell what is on it.
     Page,
 }
@@ -38,6 +40,10 @@ pub struct Link {
 const MEDIA_EXTS: [&str; 9] = [
     "mp4", "m4v", "mov", "mkv", "webm", "ts", "flv", "m4a", "mp3",
 ];
+
+/// Pictures a post may hold. Not SVG: that is a document that can carry
+/// scripts, not a picture.
+pub const PICTURE_EXTS: [&str; 6] = ["jpg", "jpeg", "png", "webp", "avif", "gif"];
 
 /// Every distinct http(s) link in `text`, in order of appearance.
 pub fn find_links(text: &str) -> Vec<Link> {
@@ -97,6 +103,8 @@ pub fn classify(url: &Url) -> LinkKind {
         LinkKind::Playlist
     } else if MEDIA_EXTS.contains(&ext) {
         LinkKind::MediaFile
+    } else if PICTURE_EXTS.contains(&ext) {
+        LinkKind::Picture
     } else {
         LinkKind::Page
     }
@@ -113,6 +121,18 @@ pub fn looks_like_piece(url: &Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_are_told_by_their_extension_and_svg_is_not_one() {
+        let kind = |s: &str| classify(&Url::parse(s).unwrap());
+        assert_eq!(kind("https://cdn.example/p/cat.JPG"), LinkKind::Picture);
+        assert_eq!(
+            kind("https://cdn.example/p/cat.webp?w=1080"),
+            LinkKind::Picture
+        );
+        assert_eq!(kind("https://cdn.example/p/cat.avif"), LinkKind::Picture);
+        assert_eq!(kind("https://cdn.example/p/logo.svg"), LinkKind::Page);
+    }
 
     #[test]
     fn a_ts_link_is_taken_for_a_piece_of_a_video() {

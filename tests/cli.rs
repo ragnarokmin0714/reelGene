@@ -178,6 +178,18 @@ fn get_downloads_a_playlist_and_list_shows_it_done() {
 }
 
 #[test]
+fn a_picture_link_is_saved_as_a_picture() {
+    let jpeg = b"\xFF\xD8\xFF\xE0\0\x10JFIF\0\x01picture".to_vec();
+    let base = serve(HashMap::from([("/p/cat.jpg", jpeg.clone())]));
+    let home = Home::new("picture");
+    let out = home.run(&["get", &format!("{base}/p/cat.jpg")]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("1 of 1 picture "), "{}", text(&out));
+    let file = home.path().join("downloads").join("cat.jpg");
+    assert_eq!(std::fs::read(&file).unwrap(), jpeg, "{}", text(&out));
+}
+
+#[test]
 fn a_failed_episode_exits_non_zero_and_resume_retries_it() {
     let base = serve(HashMap::from([("/a/index.m3u8", playlist())]));
     let home = Home::new("fail");

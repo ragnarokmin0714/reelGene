@@ -5,7 +5,12 @@
 
 use reelgene_core::cookies::Summary;
 use reelgene_core::engine::{Notice, Status};
+use reelgene_core::resolver::Items;
 use reelgene_core::resolver::pasted::Stage;
+
+/// "1080p · about 63 MB an episode" from a height, a size and, for a
+/// series, what its items are.
+pub type QualityNote = fn(Option<u32>, Option<&str>, Option<Items>) -> Option<String>;
 
 pub struct Text {
     pub code: &'static str,
@@ -122,8 +127,10 @@ pub struct Text {
     pub counts: fn(usize, usize, usize, usize) -> String,
     pub no_ffmpeg: &'static str,
 
-    pub pick_title: &'static str,
+    pub pick_title: fn(Items) -> &'static str,
     pub series: &'static str,
+    /// A post's name, where a series has its title.
+    pub post: &'static str,
     pub all: &'static str,
     pub all_qualities: &'static str,
     pub paste: &'static str,
@@ -140,7 +147,7 @@ pub struct Text {
     pub worst: &'static str,
     pub folder: &'static str,
     pub saved_as: fn(&str) -> String,
-    pub add_n: fn(usize) -> String,
+    pub add_n: fn(usize, Items) -> String,
     pub cancel: &'static str,
 
     pub remove_title: &'static str,
@@ -151,10 +158,10 @@ pub struct Text {
     pub added_told: fn(&str, &str) -> String,
     /// A quality's height and size (per episode for a series), as much as
     /// is known.
-    pub quality_note: fn(Option<u32>, Option<&str>, bool) -> Option<String>,
+    pub quality_note: QualityNote,
     pub quality_unknown: &'static str,
     /// The size of the episodes ticked, all together.
-    pub episodes_total: fn(&str, usize) -> String,
+    pub episodes_total: fn(&str, usize, Items) -> String,
     pub batch_done: fn(usize, usize) -> String,
 
     pub naming: &'static str,
@@ -441,8 +448,13 @@ pub static EN: Text = Text {
         s
     },
     no_ffmpeg: "ffmpeg not found",
-    pick_title: "Choose episodes",
+    pick_title: |items| match items {
+        Items::Episodes => "Choose episodes",
+        Items::Pictures => "Choose pictures",
+        Items::Mixed => "Choose items",
+    },
     series: "Title",
+    post: "Post",
     all: "All",
     all_qualities: "All qualities",
     paste: "Paste",
@@ -459,12 +471,13 @@ pub static EN: Text = Text {
     worst: "Smallest",
     folder: "Folder",
     saved_as: |p| format!("Saved as {p}"),
-    add_n: |n| {
-        if n == 1 {
-            "Add 1 episode".into()
-        } else {
-            format!("Add {n} episodes")
-        }
+    add_n: |n, items| {
+        let noun = match items {
+            Items::Episodes => "episode",
+            Items::Pictures => "picture",
+            Items::Mixed => "item",
+        };
+        format!("Add {n} {noun}{}", if n == 1 { "" } else { "s" })
     },
     cancel: "Cancel",
     remove_title: "Remove from the queue?",
@@ -472,7 +485,12 @@ pub static EN: Text = Text {
     added: |t| format!("Added: {t}"),
     added_told: |t, told| format!("Added: {t} ({told})"),
     quality_note: |height, size, series| {
-        let each = if series { " an episode" } else { "" };
+        let each = match series {
+            None => "",
+            Some(Items::Episodes) => " an episode",
+            Some(Items::Pictures) => " a picture",
+            Some(Items::Mixed) => " an item",
+        };
         match (height, size) {
             (Some(h), Some(s)) => Some(format!("{h}p · about {s}{each}")),
             (Some(h), None) => Some(format!("{h}p")),
@@ -481,7 +499,7 @@ pub static EN: Text = Text {
         }
     },
     quality_unknown: "The site does not say",
-    episodes_total: |size, n| format!("about {size} for the {n} chosen"),
+    episodes_total: |size, n, _| format!("about {size} for the {n} chosen"),
     batch_done: |done, failed| {
         if failed == 0 {
             format!("All done: {done} finished")
@@ -810,8 +828,13 @@ pub static ZH_TW: Text = Text {
         s
     },
     no_ffmpeg: "找不到 ffmpeg",
-    pick_title: "選擇集數",
+    pick_title: |items| match items {
+        Items::Episodes => "選擇集數",
+        Items::Pictures => "選擇圖片",
+        Items::Mixed => "選擇項目",
+    },
     series: "劇名",
+    post: "貼文名稱",
     all: "全選",
     all_qualities: "全部畫質",
     paste: "貼上",
@@ -828,14 +851,23 @@ pub static ZH_TW: Text = Text {
     worst: "最小",
     folder: "資料夾",
     saved_as: |p| format!("存成 {p}"),
-    add_n: |n| format!("加入 {n} 集"),
+    add_n: |n, items| match items {
+        Items::Episodes => format!("加入 {n} 集"),
+        Items::Pictures => format!("加入 {n} 張圖片"),
+        Items::Mixed => format!("加入 {n} 項"),
+    },
     cancel: "取消",
     remove_title: "要從佇列移除嗎？",
     delete_files: "一併刪除已完成的檔案",
     added: |t| format!("已加入：{t}"),
     added_told: |t, told| format!("已加入：{t}（{told}）"),
     quality_note: |height, size, series| {
-        let each = if series { "每集" } else { "" };
+        let each = match series {
+            None => "",
+            Some(Items::Episodes) => "每集",
+            Some(Items::Pictures) => "每張",
+            Some(Items::Mixed) => "每項",
+        };
         match (height, size) {
             (Some(h), Some(s)) => Some(format!("{h}p · {each}約 {s}")),
             (Some(h), None) => Some(format!("{h}p")),
@@ -844,12 +876,19 @@ pub static ZH_TW: Text = Text {
         }
     },
     quality_unknown: "網站沒有提供畫質資訊",
-    episodes_total: |size, n| format!("所選 {n} 集共約 {size}"),
+    episodes_total: |size, n, items| {
+        let unit = match items {
+            Items::Episodes => "集",
+            Items::Pictures => "張",
+            Items::Mixed => "項",
+        };
+        format!("所選 {n} {unit}共約 {size}")
+    },
     batch_done: |done, failed| {
         if failed == 0 {
-            format!("全部完成：{done} 集")
+            format!("全部完成：{done} 項")
         } else {
-            format!("下載結束：完成 {done} 集，失敗 {failed} 集")
+            format!("下載結束：完成 {done} 項，失敗 {failed} 項")
         }
     },
     naming: "影集檔名",
@@ -1086,7 +1125,7 @@ mod tests {
         for t in ALL {
             assert!(!t.input_hint.is_empty() && !t.ok.is_empty());
             assert!((t.counts)(1, 2, 3, 0).contains('3'));
-            assert!((t.add_n)(5).contains('5'));
+            assert!((t.add_n)(5, Items::Pictures).contains('5'));
         }
         assert_ne!(EN.add, ZH_TW.add);
     }

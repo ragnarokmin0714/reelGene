@@ -9,7 +9,7 @@
 //! Only absolute links work: a relative one meant "beside wherever the
 //! playlist came from", which a pasted copy no longer knows.
 
-use super::{Ctx, Discovered, EpisodeRef, MediaKind, Resolved, Resolver};
+use super::{Ctx, Discovered, EpisodeRef, ItemKind, MediaKind, Resolved, Resolver};
 use crate::crypto;
 use crate::engine::Discovery;
 use crate::error::{Error, Result};
@@ -172,6 +172,7 @@ pub fn discovery(text: &str) -> Result<(Url, Discovery)> {
             index: 1,
             title: read.title,
             hint: json!({}),
+            kind: ItemKind::Video,
         }],
     };
     let discovery = Discovery {

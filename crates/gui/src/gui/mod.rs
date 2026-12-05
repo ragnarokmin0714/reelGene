@@ -141,11 +141,11 @@ pub(crate) struct Toast {
 }
 
 /// What to tell about a job's quality: "1080p · about 63 MB", per episode
-/// for a series; `None` when nothing is known.
+/// (or picture) for a series (`Some`); `None` when nothing is known.
 pub(crate) fn note_text(
     t: &Text,
     note: reelgene_core::store::QualityNote,
-    series: bool,
+    series: Option<reelgene_core::resolver::Items>,
 ) -> Option<String> {
     let size = note.size.map(|b| reelgene_app::format::bytes(b as f64));
     (t.quality_note)(note.height, size.as_deref(), series)
@@ -395,7 +395,7 @@ impl Gui {
                 self.grabbed.retain(|g| g.link.url != url);
                 match result {
                     Ok((title, note)) => {
-                        let text = match note_text(self.t, note, false) {
+                        let text = match note_text(self.t, note, None) {
                             Some(told) => (self.t.added_told)(&title, &told),
                             None => (self.t.added)(&title),
                         };

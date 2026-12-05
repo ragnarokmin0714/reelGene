@@ -5,7 +5,7 @@
 //! round-trips the URL through the spec instead of keeping it in memory, which
 //! is the contract every resolver keeps.
 
-use super::{Ctx, Discovered, EpisodeRef, MediaKind, Resolved, Resolver};
+use super::{Ctx, Discovered, EpisodeRef, ItemKind, MediaKind, Resolved, Resolver};
 use crate::detect::{self, LinkKind};
 use crate::error::{Error, Result};
 use async_trait::async_trait;
@@ -35,6 +35,11 @@ impl Resolver for Direct {
                 index: 1,
                 title,
                 hint: json!({}),
+                kind: if detect::classify(url) == LinkKind::Picture {
+                    ItemKind::Picture
+                } else {
+                    ItemKind::Video
+                },
             }],
         })
     }
@@ -64,7 +69,7 @@ impl Resolver for Direct {
 fn kind_of(url: &Url) -> MediaKind {
     match detect::classify(url) {
         LinkKind::Playlist => MediaKind::Hls,
-        LinkKind::MediaFile | LinkKind::Page => MediaKind::File,
+        LinkKind::MediaFile | LinkKind::Picture | LinkKind::Page => MediaKind::File,
     }
 }
 

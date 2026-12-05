@@ -30,6 +30,11 @@ network or leaving it overnight, and pick up where they stopped.
 - **HLS playlists and direct video links**: `.m3u8` (AES-128 encrypted
   included, fMP4 or MPEG-TS, separate audio tracks) and plain files such as
   `.mp4`.
+- **Pictures**: a link to a JPEG, PNG, WebP, AVIF or GIF picture is saved as
+  one, named by what the file turns out to be, whatever its link says. A
+  post of several pictures (or pictures and videos) from a site that has
+  them is counted in pictures or items, and saved in a folder named after
+  the post.
 - **Series in one go**: when a link holds many episodes, tick the ones you
   want — all, none, or a range like `1-10,15` — and they queue together.
 - **Resumes everything**: a playlist resumes segment by segment, a file byte
@@ -431,7 +436,8 @@ folder appears as `~`; read it before sending it anyway.
   query string removed, where such links carry their credentials.
 - **Files**: names from websites are cleaned so nothing can escape the
   download folder or collide with Windows device names; a file download keeps
-  only media extensions, so no `.exe` can land in your downloads. On Windows,
+  only video, sound and picture extensions, so no `.exe` can land in your
+  downloads (nor an SVG, which can carry scripts). On Windows,
   downloaded files are marked as coming from the internet, as browsers do.
 - **Handing links over** between two reelgenes uses a private channel only
   your account can open (a Unix socket in a folder of yours; a named pipe

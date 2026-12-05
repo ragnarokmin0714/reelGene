@@ -353,7 +353,16 @@ variant, segment and key URLs, and a resolver's output are all checked with
 page, JSON or XML (`mux::looks_like_text`; only clear text, since every media
 container starts with binary) is `Error::NotMedia`. It counts as an expired
 URL, because CDNs commonly answer a refused signature with an error page and
-status 200: re-resolve, at most three times, then fail with that message. The
+status 200: re-resolve, at most three times, then fail with that message.
+A single file keeps its link's extension only from `FILE_EXTS` or
+`detect::PICTURE_EXTS` (no SVG: a document with scripts), else `.mp4`;
+a picture is named by its first bytes (`picture_format`: JPEG, PNG, GIF,
+WebP, AVIF by the ISO brand) whatever its link says. A resolver marks a
+post's pictures `EpisodeRef::kind = ItemKind::Picture`; the job keeps
+`Items` (episodes, pictures, mixed; store column `items`) so the window
+and the CLI count and name them as a post ("選擇圖片", "加入 3 張圖片",
+「貼文名稱」, no quality line). The private resolver branch has to add
+`kind` to its `EpisodeRef`s when it next rebases. The
 check runs before decryption, or an encrypted segment's error page would show
 up as a decryption failure. The joined file must be exactly the recorded
 parts (else the episode is downloaded again: something changed them on disk),

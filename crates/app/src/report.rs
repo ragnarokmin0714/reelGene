@@ -146,6 +146,7 @@ mod tests {
         .unwrap();
         let jobs = vec![JobView {
             note: Default::default(),
+            items: reelgene_core::resolver::Items::Episodes,
             id: JobId(3),
             title: "劇".into(),
             source: "https://site.example/drama/1?…".into(),

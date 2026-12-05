@@ -16,7 +16,7 @@
 
 use crate::error::{Error, Result};
 use crate::hls::Quality;
-use crate::resolver::{EpisodeRef, MediaKind};
+use crate::resolver::{EpisodeRef, Items, MediaKind};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -95,6 +95,8 @@ pub struct JobRecord {
     pub episode_count: usize,
     /// See [`NewJob::replace_existing`].
     pub replace_existing: bool,
+    /// What its episodes are called: pictures, for a post of pictures.
+    pub items: Items,
 }
 
 #[derive(Debug, Clone)]
@@ -202,6 +204,9 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE job ADD COLUMN replace_existing INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+    ALTER TABLE job ADD COLUMN items TEXT NOT NULL DEFAULT 'episodes';
+"#,
 ];
 
 type Call = Box<dyn FnOnce(&mut Connection) + Send>;
@@ -274,8 +279,8 @@ impl Store {
             let tx = conn.transaction()?;
             tx.execute(
                 "INSERT INTO job (title, source, resolver, spec, out_dir, template, quality, episodes,
-                                  height, size, replace_existing)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                  height, size, replace_existing, items)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     job.title,
                     job.source.as_str(),
@@ -288,6 +293,7 @@ impl Store {
                     job.note.height,
                     job.note.size.and_then(|s| i64::try_from(s).ok()),
                     job.replace_existing,
+                    Items::of(&job.episodes).as_str(),
                 ],
             )?;
             let id = tx.last_insert_rowid();
@@ -535,7 +541,7 @@ fn load_job(conn: &Connection, id: i64) -> Result<Option<JobRecord>> {
     let row = conn
         .query_row(
             "SELECT id, title, source, resolver, spec, out_dir, template, quality, episodes,
-                    height, size, replace_existing
+                    height, size, replace_existing, items
              FROM job WHERE id = ?1",
             params![id],
             |r| {
@@ -556,12 +562,25 @@ fn load_job(conn: &Connection, id: i64) -> Result<Option<JobRecord>> {
                             .and_then(|s| u64::try_from(s).ok()),
                     },
                     r.get::<_, bool>(11)?,
+                    Items::parse(&r.get::<_, String>(12)?),
                 ))
             },
         )
         .optional()?;
-    let Some((id, title, source, resolver, spec, out_dir, template, quality, count, note, replace)) =
-        row
+    let Some((
+        id,
+        title,
+        source,
+        resolver,
+        spec,
+        out_dir,
+        template,
+        quality,
+        count,
+        note,
+        replace,
+        items,
+    )) = row
     else {
         return Ok(None);
     };
@@ -579,6 +598,7 @@ fn load_job(conn: &Connection, id: i64) -> Result<Option<JobRecord>> {
         quality: quality.parse().unwrap_or_default(),
         episode_count: usize::try_from(count).unwrap_or(0),
         replace_existing: replace,
+        items,
     }))
 }
 
@@ -613,6 +633,7 @@ fn load_episodes(conn: &Connection, job: i64) -> Result<Vec<EpisodeRecord>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resolver::ItemKind;
     use serde_json::json;
 
     #[tokio::test]
@@ -668,6 +689,7 @@ mod tests {
                     index: i,
                     title: format!("第{i}集"),
                     hint: json!({ "ep": i }),
+                    kind: ItemKind::Video,
                 })
                 .collect(),
             episode_count: 80,
@@ -698,6 +720,28 @@ mod tests {
         assert_eq!(loaded.quality, Quality::Height(720));
         assert_eq!(loaded.episode_count, 80);
         assert_eq!(loaded_eps[2].title, "第3集");
+        assert_eq!(loaded.items, Items::Episodes);
+    }
+
+    #[tokio::test]
+    async fn a_post_is_remembered_as_pictures_or_mixed() {
+        let store = Store::open_in_memory().unwrap();
+        let mut post = new_job(3);
+        for ep in &mut post.episodes {
+            ep.kind = ItemKind::Picture;
+        }
+        let (job, _) = store.add_job(post.clone()).await.unwrap();
+        assert_eq!(job.items, Items::Pictures);
+        post.episodes[1].kind = ItemKind::Video;
+        store.add_job(post).await.unwrap();
+        let items: Vec<_> = store
+            .load()
+            .await
+            .unwrap()
+            .iter()
+            .map(|(j, _)| j.items)
+            .collect();
+        assert_eq!(items, [Items::Pictures, Items::Mixed]);
     }
 
     #[tokio::test]
