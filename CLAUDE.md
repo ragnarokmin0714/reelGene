@@ -309,9 +309,11 @@ the quality the settings get, its key, the first piece fetched, decrypted
 and checked by `mux::looks_like_media` (TS sync bytes at 0/188/376, ISO BMFF
 box types, ID3, two ADTS frames in a row) — and names the stage that failed.
 The window checks unasked as soon as a text is read (`Gui::check_when_ready`),
-and names the file `Title-03` from a title and an optional episode, the next
-window starting with the same title. Its episode is filled in until one is
-typed (Roger, 2026-12-05), by `Settings::paste_episodes`: `folder` (default)
+and names the file `Title-3` from a title and an optional episode (a plain
+number, no leading zeros: Roger, 2026-12-05; `03` typed becomes `3`), the
+next window starting with the same title. Its episode is filled in until one
+is typed, `paste::FIRST` (1) when nothing gives one, by
+`Settings::paste_episodes`: `folder` (default)
 is one past the highest of that title among the download folder's media
 files and the queue's unfinished single videos there (`paste::find`: the
 single-video naming filled in with `title-<digits>`, compared without case,

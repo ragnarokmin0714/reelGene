@@ -12,7 +12,7 @@ use reelgene_core::hls::Playlist;
 use reelgene_core::paths::{NameVars, render_template};
 use reelgene_core::resolver::pasted::{self, Checked, Failed};
 use reelgene_core::store::NewJob;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use url::Url;
 
@@ -80,37 +80,35 @@ pub(crate) struct PasteForm {
     found_for: Option<(String, bool, u64)>,
 }
 
-/// One title's episodes in the folder and the queue: number and the width
-/// it is written in.
+/// One title's episode numbers in the folder and the queue, however they
+/// are written there (`05` and `5` are both 5).
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Found(BTreeMap<u32, usize>);
+pub(crate) struct Found(BTreeSet<u32>);
 
 impl Found {
-    /// The newest, as written: `05`.
+    /// The newest: `5`.
     fn latest(&self) -> Option<String> {
-        let (n, width) = self.0.last_key_value()?;
-        Some(format!("{n:0width$}"))
+        self.0.last().map(u32::to_string)
     }
 
-    /// The one after the newest, as wide: `05` → `06`.
+    /// The one after the newest: `5` → `6`.
     fn next(&self) -> Option<String> {
-        let (n, width) = self.0.last_key_value()?;
-        Some(format!("{:0width$}", n + 1))
+        self.0.last().map(|n| (n + 1).to_string())
     }
 
     /// Numbers below the newest that are not there: the first few.
     fn missing(&self) -> Vec<u32> {
-        let Some((&newest, _)) = self.0.last_key_value() else {
+        let Some(&newest) = self.0.last() else {
             return Vec::new();
         };
         (1..newest)
-            .filter(|n| !self.0.contains_key(n))
+            .filter(|n| !self.0.contains(n))
             .take(MAX_MISSING)
             .collect()
     }
 
     fn has(&self, episode: &str) -> bool {
-        number(episode.trim()).is_some_and(|n| self.0.contains_key(&n))
+        number(episode.trim()).is_some_and(|n| self.0.contains(&n))
     }
 
     fn count(&self) -> usize {
@@ -127,7 +125,7 @@ impl PasteForm {
             read: Err(t.paste_none.to_owned()),
             title: last.map(|l| l.title.clone()).unwrap_or_default(),
             auto_title: String::new(),
-            episode: last.map(|l| next_episode(&l.episode)).unwrap_or_default(),
+            episode: last.map_or_else(|| FIRST.to_owned(), |l| next_episode(&l.episode)),
             episode_auto: true,
             file_name: String::new(),
             own_name: false,
@@ -254,7 +252,7 @@ impl PasteForm {
             } else {
                 self.last.as_ref().map(|l| next_episode(&l.episode))
             }
-            .unwrap_or_default();
+            .unwrap_or_else(|| FIRST.to_owned());
         }
         self.found_for = Some(key);
     }
@@ -367,33 +365,35 @@ fn find<'a>(
         if digits.len() <= 6
             && let Some(n) = number(digits)
         {
-            let width = found.0.entry(n).or_insert(0);
-            *width = (*width).max(digits.len());
+            found.0.insert(n);
         }
     }
     found
 }
 
-/// An episode as it goes in a name: a number with at least two digits, so
-/// that files sort in order; anything else (`SP`) as typed.
+/// An episode as it goes in a name: a number as it is, with no leading
+/// zeros (`03` → `3`, Roger's choice, 2026-12-05); anything else (`SP`) as
+/// typed.
 fn episode_label(typed: &str) -> Option<String> {
     let typed = typed.trim();
     if typed.is_empty() {
         return None;
     }
     Some(match number(typed) {
-        Some(n) => format!("{n:0width$}", width = typed.len().max(2)),
+        Some(n) => n.to_string(),
         None => typed.to_owned(),
     })
 }
 
-/// The episode after `typed`, as wide: `09` → `10`, `3` → `4`; nothing
-/// after one that is no number.
+/// The episode after `typed`: `9` → `10`; the first one after one that is
+/// no number.
 fn next_episode(typed: &str) -> String {
-    number(typed).map_or_else(String::new, |n| {
-        format!("{:0width$}", n + 1, width = typed.len())
-    })
+    number(typed).map_or_else(|| FIRST.to_owned(), |n| (n + 1).to_string())
 }
+
+/// The episode filled in when nothing gives one: no episode of the title in
+/// the folder, no video added before.
+const FIRST: &str = "1";
 
 fn number(typed: &str) -> Option<u32> {
     typed
@@ -528,9 +528,8 @@ pub(super) fn ui(
                     let missing = form.found.missing();
                     if !missing.is_empty() {
                         ui.label(weak(t.paste_missing));
-                        let width = latest.len();
                         for n in missing {
-                            let label = format!("{n:0width$}");
+                            let label = n.to_string();
                             if ui
                                 .link(RichText::new(&label).size(12.0))
                                 .on_hover_text(t.paste_missing_help)
@@ -688,17 +687,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_episode_pads_to_two_digits_and_counts_on() {
-        assert_eq!(episode_label(" 3 ").as_deref(), Some("03"));
+    fn an_episode_is_a_plain_number_and_counts_on() {
+        assert_eq!(episode_label(" 3 ").as_deref(), Some("3"));
         assert_eq!(episode_label("12").as_deref(), Some("12"));
-        assert_eq!(episode_label("003").as_deref(), Some("003"));
+        assert_eq!(episode_label("003").as_deref(), Some("3"));
         assert_eq!(episode_label("SP").as_deref(), Some("SP"));
         assert_eq!(episode_label("  "), None);
-        assert_eq!(next_episode("03"), "04");
-        assert_eq!(next_episode("09"), "10");
+        assert_eq!(next_episode("03"), "4");
         assert_eq!(next_episode("9"), "10");
-        assert_eq!(next_episode("SP"), "");
-        assert_eq!(next_episode(""), "");
+        // Nothing to count on from: the first.
+        assert_eq!(next_episode("SP"), "1");
+        assert_eq!(next_episode(""), "1");
     }
 
     fn stems(names: &[&str]) -> Vec<String> {
@@ -719,19 +718,17 @@ mod tests {
         ]);
         let found = find(&settings, "My Show", &there);
         assert_eq!(found.count(), 3);
-        assert_eq!(found.latest().as_deref(), Some("05"));
+        assert_eq!(found.latest().as_deref(), Some("5"));
         assert_eq!(
             found.next().as_deref(),
-            Some("06"),
+            Some("6"),
             "after the newest, not the count"
         );
         assert_eq!(found.missing(), vec![3, 4]);
         assert!(found.has("2") && found.has("02") && !found.has("3"));
-        // As wide as written.
-        let found = find(&settings, "Long", &stems(&["Long-099"]));
-        assert_eq!(found.next().as_deref(), Some("100"));
-        let found = find(&settings, "Long", &stems(&["Long-009"]));
-        assert_eq!(found.next().as_deref(), Some("010"));
+        // However wide the old ones were written, the next one is plain.
+        let found = find(&settings, "Long", &stems(&["Long-009", "Long-10"]));
+        assert_eq!(found.next().as_deref(), Some("11"));
         assert_eq!(find(&settings, "", &there), Found::default());
         assert_eq!(find(&settings, "Nothing", &there).next(), None);
     }
@@ -747,12 +744,12 @@ mod tests {
             Path::new("Videos").join("Show-03 [hd]")
         );
         let found = find(&settings, "Show", &stems(&["Show-03 [hd]", "Show-04"]));
-        assert_eq!(found.latest().as_deref(), Some("03"));
+        assert_eq!(found.latest().as_deref(), Some("3"));
         // Characters a file name cannot hold are changed alike.
         let settings = Settings::default();
         let name = relative(&settings, "A: B-01");
         let found = find(&settings, "A: B", &[stem_key(&name)]);
-        assert_eq!(found.latest().as_deref(), Some("01"));
+        assert_eq!(found.latest().as_deref(), Some("1"));
     }
 
     #[test]

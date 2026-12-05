@@ -298,9 +298,11 @@ start with: it fetches the key and the first piece, decrypts the piece and
 looks at what came out, and says where it stopped if it did (the key refused,
 the piece refused, or a key or IV that does not fit); it runs by itself as
 soon as a playlist is pasted. Give it a **Title** and, for a series, an
-**Episode**: `3` saves it as `Title-03` (left empty, the title is the
-playlist's folder name). The next playlist pasted starts with the same title
-and the next episode filled in, counted one of two ways, picked beside it:
+**Episode**: `3` saves it as `Title-3`, the number as it is, with no
+leading zeros (left empty, the title is the playlist's folder name). The
+episode is filled in for you, `1` when there is none of that title yet. The
+next playlist pasted starts with the same title and the next episode, counted
+one of two ways, picked beside it:
 **After the folder's newest** (the default) takes the highest episode of
 that title in the download folder and the queue and adds one, so a missing
 episode never makes two files the same number, and names the missing ones,

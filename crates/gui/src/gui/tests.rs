@@ -476,9 +476,11 @@ fn a_playlist_pasted_into_the_link_field_is_checked_and_downloaded() {
         h.state_mut().gui().input.is_empty(),
         "not flattened into the link field"
     );
-    // Untitled, it is named after its folder.
+    // Untitled, it is named after its folder; with no episode of that
+    // name anywhere, it is the first.
     assert_eq!(field_value(&h, EN.paste_name), "");
-    assert_eq!(field_value(&h, EN.paste_file_help), "abc");
+    assert_eq!(field_value(&h, EN.paste_episode_help), "1");
+    assert_eq!(field_value(&h, EN.paste_file_help), "abc-1");
 
     // Checked unasked: its links expire.
     until(&mut h, "the check to pass", |h| {
@@ -486,8 +488,12 @@ fn a_playlist_pasted_into_the_link_field_is_checked_and_downloaded() {
             .is_some()
     });
     retype(&mut h, EN.paste_name, "My Show");
-    retype(&mut h, EN.paste_episode_help, "3");
-    assert_eq!(field_value(&h, EN.paste_file_help), "My Show-03");
+    retype(&mut h, EN.paste_episode_help, "03");
+    assert_eq!(
+        field_value(&h, EN.paste_file_help),
+        "My Show-3",
+        "no leading zeros"
+    );
     h.get_by_label(EN.paste_add).click();
     settle(&mut h);
     assert!(
@@ -498,7 +504,7 @@ fn a_playlist_pasted_into_the_link_field_is_checked_and_downloaded() {
     until(&mut h, "the download to finish", |h| {
         h.query_by_label_contains(EN.done).is_some()
     });
-    let file = env.dir.join("downloads").join("My Show-03.ts");
+    let file = env.dir.join("downloads").join("My Show-3.ts");
     assert_eq!(
         std::fs::read(file).unwrap(),
         [ts_piece(1), ts_piece(2)].concat()
@@ -512,9 +518,9 @@ fn a_playlist_pasted_into_the_link_field_is_checked_and_downloaded() {
     h.event(egui::Event::Paste(pasted_playlist()));
     settle(&mut h);
     assert_eq!(field_value(&h, EN.paste_name), "My Show");
-    assert_eq!(field_value(&h, EN.paste_episode_help), "04");
-    assert_eq!(field_value(&h, EN.paste_file_help), "My Show-04");
-    let _ = h.get_by_label(&(EN.paste_found)(1, "03"));
+    assert_eq!(field_value(&h, EN.paste_episode_help), "4");
+    assert_eq!(field_value(&h, EN.paste_file_help), "My Show-4");
+    let _ = h.get_by_label(&(EN.paste_found)(1, "3"));
 }
 
 #[test]
@@ -524,7 +530,7 @@ fn the_file_name_is_shown_whole_and_can_be_typed_over() {
     std::fs::create_dir_all(&downloads).unwrap();
     for name in [
         "My Show-01.mp4",
-        "my show-02.ts",
+        "my show-2.ts",
         "My Show-05.mp4",
         "notes.txt",
     ] {
@@ -540,19 +546,19 @@ fn the_file_name_is_shown_whole_and_can_be_typed_over() {
         .act(super::Action::OpenPasted(Some(pasted_playlist())));
     settle(&mut h);
     // On from the folder's newest, a missing episode or not.
-    assert_eq!(field_value(&h, EN.paste_episode_help), "06");
-    assert_eq!(field_value(&h, EN.paste_file_help), "My Show-06");
-    let _ = h.get_by_label(&(EN.paste_found)(3, "05"));
+    assert_eq!(field_value(&h, EN.paste_episode_help), "6");
+    assert_eq!(field_value(&h, EN.paste_file_help), "My Show-6");
+    let _ = h.get_by_label(&(EN.paste_found)(3, "5"));
     let _ = h.get_by_label(EN.paste_missing);
     // A missing one is a click away.
-    h.get_by_label("03").click();
+    h.get_by_label("3").click();
     settle(&mut h);
-    assert_eq!(field_value(&h, EN.paste_episode_help), "03");
-    assert_eq!(field_value(&h, EN.paste_file_help), "My Show-03");
+    assert_eq!(field_value(&h, EN.paste_episode_help), "3");
+    assert_eq!(field_value(&h, EN.paste_file_help), "My Show-3");
     // One that is there is said to be, with what to do about it: keep
     // both (unless changed), replace it, or take the next free number.
     retype(&mut h, EN.paste_episode_help, "2");
-    let _ = h.get_by_label(&(EN.paste_episode_taken)("02"));
+    let _ = h.get_by_label(&(EN.paste_episode_taken)("2"));
     let replacing = |h: &mut Harness<'static, State>| {
         let g = h.state_mut().gui();
         match &g.dialog {
@@ -564,15 +570,15 @@ fn the_file_name_is_shown_whole_and_can_be_typed_over() {
             _ => panic!("the window is open"),
         }
     };
-    let _ = h.get_by_label(&(EN.paste_taken_keep)("My Show-02 (2).ts"));
+    let _ = h.get_by_label(&(EN.paste_taken_keep)("My Show-2 (2).ts"));
     assert!(!replacing(&mut h), "keeping both unless asked");
-    h.get_by_label(&(EN.paste_taken_replace)("My Show-02.ts"))
+    h.get_by_label(&(EN.paste_taken_replace)("My Show-2.ts"))
         .click();
     settle(&mut h);
     assert!(replacing(&mut h));
-    h.get_by_label(&(EN.paste_taken_next)("06")).click();
+    h.get_by_label(&(EN.paste_taken_next)("6")).click();
     settle(&mut h);
-    assert_eq!(field_value(&h, EN.paste_episode_help), "06");
+    assert_eq!(field_value(&h, EN.paste_episode_help), "6");
     assert!(h.query_by_label(EN.paste_name_taken).is_none());
     assert!(!replacing(&mut h), "a free name replaces nothing");
     retype(&mut h, EN.paste_episode_help, "2");
@@ -589,7 +595,7 @@ fn the_file_name_is_shown_whole_and_can_be_typed_over() {
     assert_eq!(job, "Director's cut");
     h.get_by_label(EN.paste_file_default).click();
     settle(&mut h);
-    assert_eq!(field_value(&h, EN.paste_file_help), "My Show-07");
+    assert_eq!(field_value(&h, EN.paste_file_help), "My Show-7");
     assert!(h.query_by_label(EN.paste_file_own).is_none());
 
     // On from the last one added instead, kept in the settings.
@@ -629,14 +635,14 @@ fn a_finished_file_is_renamed_from_its_row() {
         h.query_by_label_contains(EN.done).is_some()
     });
     let downloads = env.dir.join("downloads");
-    assert!(downloads.join("abc.ts").exists());
+    assert!(downloads.join("abc-1.ts").exists());
 
     let button = egui::accesskit::Role::Button;
     h.get_by_role_and_label(button, EN.rename_title).click();
     settle(&mut h);
     assert_eq!(
         field_value(&h, EN.rename_title),
-        "abc",
+        "abc-1",
         "without its extension"
     );
     // Another file's name is refused, and the window stays to try again.
@@ -658,7 +664,7 @@ fn a_finished_file_is_renamed_from_its_row() {
         h.query_by_label(EN.rename_help).is_none(),
         "the window closed"
     );
-    assert!(!downloads.join("abc.ts").exists());
+    assert!(!downloads.join("abc-1.ts").exists());
     assert_eq!(
         std::fs::read(downloads.join("My Show-03.ts")).unwrap(),
         [ts_piece(1), ts_piece(2)].concat()
@@ -1827,7 +1833,7 @@ mod screens {
         text.push_str("#EXT-X-ENDLIST\n");
         let downloads = g.desktop.places.downloads.clone();
         std::fs::create_dir_all(&downloads).unwrap();
-        for ep in ["01", "02", "04"] {
+        for ep in ["1", "2", "4"] {
             let name = format!("霸道總裁的契約新娘-{ep}.mp4");
             std::fs::write(downloads.join(name), "x").unwrap();
         }
@@ -1918,7 +1924,7 @@ mod screens {
             demo(g);
             let form = super::super::dialogs::Rename::new(
                 EpisodeId(1),
-                std::path::Path::new("/downloads/霸道總裁的契約新娘-02.mp4"),
+                std::path::Path::new("/downloads/霸道總裁的契約新娘-2.mp4"),
             );
             g.dialog = Some(super::super::Dialog::Rename(Box::new(form)));
         });
@@ -1967,7 +1973,7 @@ mod screens {
             paste_window,
             move |h| {
                 super::retype(h, t.paste_episode_help, "2");
-                h.get_by_label(&(t.paste_taken_replace)("霸道總裁的契約新娘-02.ts"))
+                h.get_by_label(&(t.paste_taken_replace)("霸道總裁的契約新娘-2.ts"))
                     .click();
                 super::settle(h);
             },
