@@ -226,7 +226,16 @@ async fn add(links: Vec<Given>) -> Result<Answer, String> {
         Err(OpenError::Running(data_dir)) => {
             let endpoint = handoff::endpoint(&data_dir)
                 .ok_or("reelgene is running but cannot be reached from here")?;
-            return match handoff::send(&endpoint, &handoff::request(links)).await? {
+            // Opened in its window to be named; a window older than that
+            // does not know the request, and reads them as it always did.
+            let download = handoff::Request::Download {
+                links: links.clone(),
+            };
+            let mut reply = handoff::send(&endpoint, &download).await?;
+            if !reply.ok && reply.error.as_deref() == Some(handoff::NOT_A_REQUEST) {
+                reply = handoff::send(&endpoint, &handoff::request(links)).await?;
+            }
+            return match reply {
                 Reply { ok: true, .. } => Ok(Answer {
                     ok: true,
                     running: Some(true),

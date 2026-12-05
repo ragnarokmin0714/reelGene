@@ -88,7 +88,7 @@ impl Pick {
     /// Back to a queued discovery, when the window closes with the picker open.
     pub(crate) fn into_waiting(self) -> super::desktop::Waiting {
         let qualities = self.qualities.into_iter().map(|(q, _)| q).collect();
-        (self.url, self.discovery, qualities)
+        super::desktop::Waiting::Pick(Box::new((self.url, self.discovery, qualities)))
     }
 
     fn choosing_quality(&self) -> bool {

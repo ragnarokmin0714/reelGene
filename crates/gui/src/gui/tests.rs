@@ -1852,6 +1852,45 @@ mod screens {
         g.dialog = Some(super::super::Dialog::Paste(Box::new(form)));
     }
 
+    /// The extension's Download: a video in three qualities from a page
+    /// that names its episode, three of the series already there.
+    fn download_window(g: &mut Gui) {
+        use reelgene_core::engine::{Discovery, QualityOption};
+        use reelgene_core::hls::Quality;
+        use reelgene_core::resolver::{Discovered, EpisodeRef, ItemKind};
+        let downloads = g.desktop.places.downloads.clone();
+        std::fs::create_dir_all(&downloads).unwrap();
+        for ep in ["1", "2", "4"] {
+            std::fs::write(downloads.join(format!("霸道總裁的契約新娘-{ep}.mp4")), "x").unwrap();
+        }
+        let option = |height: u32, mb: u64| QualityOption {
+            quality: Quality::Height(height),
+            height,
+            bitrate: 0,
+            size: Some(mb * 1_000_000),
+        };
+        let link = super::super::paste::ToName {
+            url: Url::parse("https://cdn.example.com/v/e8c81aa2/index.m3u8").unwrap(),
+            page_title: Some("《霸道總裁的契約新娘》第5集 - 線上看".into()),
+            found: Discovery {
+                resolver: "direct".into(),
+                found: Discovered {
+                    title: "index".into(),
+                    spec: json!({}),
+                    episodes: vec![EpisodeRef {
+                        index: 1,
+                        title: "index".into(),
+                        hint: json!({}),
+                        kind: ItemKind::Video,
+                    }],
+                },
+            },
+            qualities: vec![option(1080, 412), option(720, 236), option(480, 118)],
+        };
+        let form = super::super::paste::PasteForm::for_link(g.t, link, None, &g.settings);
+        g.dialog = Some(super::super::Dialog::Paste(Box::new(form)));
+    }
+
     /// `then` acts on the window before the picture: scrolls, clicks.
     fn shoot_then(
         name: &str,
@@ -1962,6 +2001,11 @@ mod screens {
         shoot_sized("narrow", [560.0, 460.0], Dark, "zh-TW", demo);
         for (name, theme, language) in [("paste", Dark, "zh-TW"), ("paste-light", Light, "en")] {
             shoot_sized(name, [900.0, 640.0], theme, language, paste_window);
+        }
+        for (name, theme, language) in
+            [("download", Dark, "zh-TW"), ("download-light", Light, "en")]
+        {
+            shoot_sized(name, [900.0, 560.0], theme, language, download_window);
         }
         // An episode that is there already, and what to do about it.
         let t = super::super::text::pick(Some("zh-TW"));
@@ -2209,4 +2253,109 @@ fn a_browser_that_starts_another_copy_is_told_at_start() {
             .is_some_and(|g| g.toasts.iter().any(|t| t.text == said && t.error))
     });
     assert!(said.contains("Settings → Browser → Set up again"), "{said}");
+}
+
+#[test]
+fn the_extensions_download_opens_a_window_to_name_the_video() {
+    use reelgene_app::handoff::{Link, Valid};
+    let env = env("download");
+    let d = desktop(
+        &env,
+        Settings {
+            quality: "480".into(),
+            ..english()
+        },
+        false,
+    );
+    let handoff = d.handoff();
+    // A video in two qualities, from a page that names its episode.
+    let url = Url::parse(&format!("{}/multi/master.m3u8", env.base)).unwrap();
+    let link = Link {
+        url,
+        title: Some("《My Show》第5集".into()),
+        headers: vec![("Referer".into(), "https://site.example/watch".into())],
+    };
+    assert!(handoff(Valid::Download(vec![link])).ok);
+    assert!(d.wait_for_tray(), "with no window open, one opens");
+    let mut h = open(Arc::clone(&d));
+    until(&mut h, "the naming window", |h| {
+        h.query_by_label(EN.download_title).is_some()
+    });
+    assert_eq!(field_value(&h, EN.paste_name), "My Show");
+    assert_eq!(field_value(&h, EN.paste_episode_help), "5");
+    assert_eq!(field_value(&h, EN.paste_file_help), "My Show-5");
+    let _ = h.get_by_label_contains((EN.download_from)("127.0.0.1").as_str());
+    assert!(
+        h.query_by_label(EN.paste_referer_help).is_none()
+            && h.query_by_label(EN.paste_check).is_none(),
+        "its page came with it, and it was found playing"
+    );
+    // The settings' quality comes chosen, and nothing is queued yet.
+    let combo = h.get_by_label(EN.download_quality_help);
+    let shown = egui_kittest::kittest::NodeT::accesskit_node(&combo)
+        .value()
+        .unwrap_or_default();
+    assert!(shown.starts_with("360p ·"), "{shown}");
+    assert!(env.rt.block_on(env.engine.snapshot()).unwrap().is_empty());
+    // Another can be chosen.
+    combo.click();
+    settle(&mut h);
+    h.get_by_label_contains("1080p ·").click();
+    settle(&mut h);
+
+    h.get_by_label(EN.paste_add).click();
+    settle(&mut h);
+    assert!(h.query_by_label(EN.download_title).is_none(), "closed");
+    let jobs = env.rt.block_on(env.engine.snapshot()).unwrap();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(jobs[0].title, "My Show-5");
+    assert_eq!(jobs[0].episodes[0].title, "My Show-5");
+    assert_eq!(jobs[0].note.height, Some(1080), "as chosen");
+    assert_eq!(
+        jobs[0].out_dir,
+        env.dir.join("downloads"),
+        "no folder of its own"
+    );
+    h.get_by_label(EN.start).click();
+    until(&mut h, "the download to finish", |h| {
+        h.query_by_label_contains(EN.done).is_some()
+    });
+    assert_eq!(
+        std::fs::read(env.dir.join("downloads").join("My Show-5.ts")).unwrap(),
+        b"sharp"
+    );
+}
+
+#[test]
+fn a_page_title_without_an_episode_goes_on_with_the_last_video() {
+    use super::paste::{Last, PasteForm, ToName};
+    let found = |title: &str| ToName {
+        url: Url::parse("https://cdn.example/v/index.m3u8").unwrap(),
+        page_title: Some(title.into()),
+        found: reelgene_core::engine::Discovery {
+            resolver: "direct".into(),
+            found: reelgene_core::resolver::Discovered {
+                title: "index".into(),
+                spec: serde_json::json!({}),
+                episodes: Vec::new(),
+            },
+        },
+        qualities: Vec::new(),
+    };
+    let last = Last {
+        title: "My Show".into(),
+        episode: "4".into(),
+    };
+    let settings = Settings {
+        paste_episodes: reelgene_app::settings::EPISODES_FROM_PREVIOUS.into(),
+        ..english()
+    };
+    let env = env("download-last");
+    let mut form = PasteForm::for_link(&EN, found("My Show | watch free"), Some(&last), &settings);
+    form.refresh(&settings, &places(&env), &[]);
+    assert_eq!(form.title, "My Show", "the series goes on");
+    assert_eq!(form.episode, "5", "counted on from the last one");
+    // Another page: its title as it stands, to be shortened by hand.
+    let form = PasteForm::for_link(&EN, found("Another Film"), Some(&last), &settings);
+    assert_eq!(form.title, "Another Film");
 }

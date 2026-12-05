@@ -271,8 +271,25 @@ rest equal. Firefox shows Referer
 without `extraHeaders` and refuses that option, so the scripts test for
 it; both use `globalThis.browser ?? chrome` with promises. A
 message is a native-endian u32 length and JSON, capped at 64 KiB; `hello`
-says whether a reelgene runs, `add` hands the links to it (`take`) or, with
-none running, queues them as `reelgene add` would. The extension's files
+says whether a reelgene runs, `add` hands the links to it or, with none
+running, queues them as `reelgene add` would. To a running one it sends
+`handoff::Request::Download` (Roger, 2026-12-05: the popup's Download
+showed nothing and named nothing): the window comes forward (`TrayCmd::Show`,
+which also opens one where none is open), reads the link
+(`Desktop::read_link(.., true)`) and, for one video, opens the pasted
+playlist's window on it (`paste::ToName`, `PasteForm::for_link`): title and
+episode from the page title through `resolver::page_episode` (the same
+splitter page discovery uses), else the last video's title when the page
+title contains it, else the page title whole; the episode counted as for a
+paste; a quality choice (all of `Engine::qualities`, `engine::choose`'s
+first), no Referer field and no Check (the browser was playing it). The
+job is made one video named so, whatever the page called its part
+(`template_for(true)`). Several such windows wait in `Waiting::Name`, each
+built when it opens so it counts on from the one added before; a series
+still goes to the picker. Nothing is queued before Add. A window older than
+the request answers `handoff::NOT_A_REQUEST`, and the host then sends
+`take` as before; the terminal's `reelgene run` queues a Download as it
+comes, having nowhere to name it. The extension's files
 are built into the program (`browser::extension()`, `include_bytes!`) and
 written to `<data>/browser-extension` by `install`, so the two are always
 one version: the manifests are written with the program's version

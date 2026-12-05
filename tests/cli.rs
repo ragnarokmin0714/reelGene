@@ -844,6 +844,47 @@ fn the_shipped_program_answers_the_browser() {
 }
 
 #[test]
+fn a_window_older_than_download_gets_the_links_the_old_way() {
+    use reelgene_app::handoff::{self, Handler, NOT_A_REQUEST, Reply, Valid};
+    use std::sync::{Arc, Mutex};
+    let home = Home::new("native-older");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _instance = reelgene_app::instance::Instance::acquire(home.path()).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    // What rc.23 and before answer a request they do not know.
+    let handler: Handler = Arc::new(move |request| match request {
+        Valid::Download(_) => Reply::refused(NOT_A_REQUEST),
+        other => {
+            log.lock().unwrap().push(other);
+            Reply::ok()
+        }
+    });
+    handoff::serve(
+        rt.handle(),
+        &handoff::endpoint(home.path()).unwrap(),
+        handler,
+    )
+    .unwrap();
+    let (out, answers) = as_browser(
+        &home,
+        EXTENSION,
+        &[serde_json::json!({ "v": 1, "cmd": "add", "links": [{
+            "url": "https://cdn.example/a.m3u8",
+            "title": "A Page",
+            "referer": "https://site.example/watch",
+        }] })],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(answers[0]["ok"], true, "{answers:?}");
+    let seen = seen.lock().unwrap().clone();
+    let [Valid::Add(links)] = seen.as_slice() else {
+        panic!("{seen:?}")
+    };
+    assert_eq!(links[0].title.as_deref(), Some("A Page"));
+}
+
+#[test]
 fn the_extension_hands_links_to_the_reelgene_running() {
     use reelgene_app::handoff::{self, Handler, Reply, Valid};
     use std::sync::{Arc, Mutex};
@@ -895,7 +936,8 @@ fn the_extension_hands_links_to_the_reelgene_running() {
     };
     assert_eq!(offer.token, "0123456789abcdef0123456789abcdef");
     assert_eq!(offer.links[0].headers.len(), 1);
-    let Valid::Add(links) = &seen[0] else {
+    // Download: for the window to name, not to queue as it comes.
+    let Valid::Download(links) = &seen[0] else {
         panic!("{seen:?}")
     };
     assert_eq!(links[0].title.as_deref(), Some("A Page"));

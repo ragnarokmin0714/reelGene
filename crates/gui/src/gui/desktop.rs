@@ -32,9 +32,14 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-/// A link read, waiting for the picker: what was found, and the qualities
-/// to choose from (empty: no choice to make).
-pub(crate) type Waiting = (Url, Discovery, Vec<QualityOption>);
+/// A link read, waiting for the window to be free.
+pub(crate) enum Waiting {
+    /// A series, for the episode picker: what was found, and the qualities
+    /// to choose from (empty: no choice to make).
+    Pick(Box<(Url, Discovery, Vec<QualityOption>)>),
+    /// A video the browser extension sent, to be named before it is queued.
+    Name(Box<super::paste::ToName>),
+}
 
 /// What the settings window shows about yt-dlp.
 #[derive(Debug, Clone, Default)]
@@ -553,6 +558,16 @@ impl Desktop {
                 }
                 None => Reply::refused("it is closing"),
             },
+            // The extension's Download: the window comes forward (or back
+            // from the tray) and asks for the name, as for a pasted playlist.
+            Valid::Download(links) => match weak.upgrade() {
+                Some(me) => {
+                    show(TrayCmd::Show);
+                    links.into_iter().for_each(|link| me.read_link(link, true));
+                    Reply::ok()
+                }
+                None => Reply::refused("it is closing"),
+            },
             Valid::Offer(offer) => match weak.upgrade() {
                 Some(me) => me.offered(offer),
                 None => Reply::refused("it is closing"),
@@ -658,12 +673,30 @@ impl Desktop {
 
     /// A handed-over link may bring its name and the headers it needs.
     pub(crate) fn read_as(self: &Arc<Self>, link: handoff::Link) {
+        self.read_link(link, false);
+    }
+
+    /// `name_first`: a single video goes to the window to be named (the
+    /// extension's Download), with the page's title to start from, rather
+    /// than straight into the queue.
+    pub(crate) fn read_link(self: &Arc<Self>, link: handoff::Link, name_first: bool) {
         self.reading.fetch_add(1, Ordering::Relaxed);
         let me = Arc::clone(self);
         let settings = self.settings();
         self.rt.spawn(async move {
             let url = link.url;
             let msg = match me.engine.discover(&url, None).await {
+                Ok(mut d) if name_first && d.found.episodes.len() == 1 => {
+                    d.give_headers(&link.headers);
+                    // All of them: the window offers the choice.
+                    let qualities = me.engine.qualities(&url, &d).await.unwrap_or_default();
+                    Msg::ToName(Box::new(super::paste::ToName {
+                        url,
+                        page_title: link.title,
+                        found: d,
+                        qualities,
+                    }))
+                }
                 Ok(mut d) => {
                     d.give_headers(&link.headers);
                     if let Some(title) = link.title {

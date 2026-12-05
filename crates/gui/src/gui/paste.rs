@@ -8,8 +8,10 @@ use super::{Action, theme};
 use eframe::egui::{self, RichText};
 use reelgene_app::places::Places;
 use reelgene_app::settings::Settings;
+use reelgene_core::engine::{Discovery, QualityOption};
 use reelgene_core::hls::Playlist;
 use reelgene_core::paths::{NameVars, render_template};
+use reelgene_core::resolver::page_episode;
 use reelgene_core::resolver::pasted::{self, Checked, Failed};
 use reelgene_core::store::NewJob;
 use std::collections::BTreeSet;
@@ -40,9 +42,25 @@ pub(crate) struct Last {
     pub(crate) episode: String,
 }
 
+/// A video the browser extension sent with Download, read already: the
+/// window names it as it names a pasted playlist, from the page's title.
+#[derive(Clone)]
+pub(crate) struct ToName {
+    pub(crate) url: Url,
+    /// The tab's title, as the page names its video.
+    pub(crate) page_title: Option<String>,
+    /// One episode, its headers given.
+    pub(crate) found: Discovery,
+    /// Best first; empty when there is nothing to choose.
+    pub(crate) qualities: Vec<QualityOption>,
+}
+
 pub(crate) struct PasteForm {
     /// Never shown whole: a long video's playlist runs to hundreds of KB.
     text: String,
+    /// Instead of a text: the video the extension sent, and which of its
+    /// qualities is chosen.
+    link: Option<(Box<ToName>, usize)>,
     /// What reading it found, or why it cannot be used.
     read: Result<String, String>,
     /// The series' or the video's name; left empty, the folder's.
@@ -122,6 +140,7 @@ impl PasteForm {
     pub(crate) fn new(t: &Text, text: Option<String>, last: Option<&Last>) -> Self {
         let mut form = Self {
             text: String::new(),
+            link: None,
             read: Err(t.paste_none.to_owned()),
             title: last.map(|l| l.title.clone()).unwrap_or_default(),
             auto_title: String::new(),
@@ -144,6 +163,55 @@ impl PasteForm {
             form.set_text(t, text);
         }
         form
+    }
+
+    /// The window for a video the extension sent. A page title that names
+    /// its episode (`劇名 第5集`) gives the title and the episode; one that
+    /// goes on with the last video's title keeps that title and counts on;
+    /// any other is the title as it stands, to be shortened by hand.
+    pub(crate) fn for_link(
+        t: &Text,
+        link: ToName,
+        last: Option<&Last>,
+        settings: &Settings,
+    ) -> Self {
+        let mut form = Self::new(t, None, last);
+        let page = link
+            .page_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .unwrap_or(&link.found.found.title)
+            .to_owned();
+        form.auto_title.clone_from(&page);
+        form.title = match (page_episode(&page), last) {
+            (Some((series, n)), _) => {
+                form.episode = n.to_string();
+                form.episode_auto = false;
+                series
+            }
+            (None, Some(l)) if !l.title.is_empty() && contains_ignoring_case(&page, &l.title) => {
+                l.title.clone()
+            }
+            _ => page,
+        };
+        let host = link.url.host_str().unwrap_or_default().to_owned();
+        form.read = Ok((t.download_from)(&host));
+        let chosen = reelgene_core::engine::choose(&link.qualities, settings.quality())
+            .and_then(|q| link.qualities.iter().position(|o| o == q))
+            .unwrap_or(0);
+        form.link = Some((Box::new(link), chosen));
+        form
+    }
+
+    /// Back to what it was opened with, when the window closes meanwhile.
+    pub(crate) fn into_link(self) -> Option<Box<ToName>> {
+        self.link.map(|(link, _)| link)
+    }
+
+    /// Opened for a video the extension sent, not for a playlist's text.
+    pub(crate) fn is_link(&self) -> bool {
+        self.link.is_some()
     }
 
     pub(crate) fn set_text(&mut self, t: &Text, text: String) {
@@ -184,9 +252,10 @@ impl PasteForm {
         self.read.is_ok() && self.headers().is_some()
     }
 
-    /// Whether to check it now, unasked: read, and not checked yet.
+    /// Whether to check it now, unasked: read, and not checked yet. A video
+    /// the extension sent was found playing in the browser, and measured.
     pub(crate) fn ready_to_check(&self) -> bool {
-        self.usable() && matches!(self.check, Check::Idle)
+        self.link.is_none() && self.usable() && matches!(self.check, Check::Idle)
     }
 
     /// The title typed, or else the playlist folder's name.
@@ -280,13 +349,67 @@ impl PasteForm {
         if !self.usable() {
             return None;
         }
-        let (source, mut d) = pasted::discovery(&self.text).ok()?;
-        d.give_headers(&self.headers()?);
-        let mut job = super::desktop::job(settings, places, source, d);
+        let mut job = match &self.link {
+            Some((link, chosen)) => {
+                let mut job =
+                    super::desktop::job(settings, places, link.url.clone(), link.found.clone());
+                if let Some(q) = link.qualities.get(*chosen) {
+                    job.quality = q.quality;
+                    job.note = q.note();
+                }
+                // One video, named here, whatever the page called its part:
+                // saved as the single-video naming says, as the window shows.
+                for ep in &mut job.episodes {
+                    ep.title = self.name();
+                }
+                job.template = settings.template_for(true).to_owned();
+                job
+            }
+            None => {
+                let (source, mut d) = pasted::discovery(&self.text).ok()?;
+                d.give_headers(&self.headers()?);
+                super::desktop::job(settings, places, source, d)
+            }
+        };
         job.retitle(self.name());
         job.replace_existing = self.replace && self.name_taken(settings);
         Some(job)
     }
+}
+
+/// The quality the video is saved in: a choice when it comes in several,
+/// the settings' pick first; told when it comes in one.
+fn quality_row(t: &Text, qualities: &[QualityOption], chosen: &mut usize, ui: &mut egui::Ui) {
+    let label = |q: &QualityOption| {
+        super::note_text(t, q.note(), None).unwrap_or_else(|| format!("{}p", q.height))
+    };
+    match qualities {
+        [] => {}
+        [only] => {
+            ui.label(t.download_quality);
+            ui.label(label(only));
+            ui.end_row();
+        }
+        many => {
+            ui.label(t.download_quality);
+            let shown = many.get(*chosen).map(label).unwrap_or_default();
+            egui::ComboBox::from_id_salt("download-quality")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    for (i, q) in many.iter().enumerate() {
+                        ui.selectable_value(chosen, i, label(q));
+                    }
+                })
+                .response
+                .on_hover_text(t.download_quality_help);
+            ui.end_row();
+        }
+    }
+}
+
+/// Whether `text` has `part` in it, compared without case.
+fn contains_ignoring_case(text: &str, part: &str) -> bool {
+    text.to_lowercase().contains(&part.to_lowercase())
 }
 
 /// Where a single video named `name` is saved, within the download folder
@@ -451,24 +574,33 @@ pub(super) fn ui(
     form.refresh(settings, places, queued);
     let p = theme::palette(ui);
     ui.set_width(480.0);
-    ui.heading(t.paste_title);
-    ui.add(egui::Label::new(RichText::new(t.paste_about).color(p.weak).size(12.0)).wrap());
+    let link = form.is_link();
+    let (title, about) = if link {
+        (t.download_title, t.download_about)
+    } else {
+        (t.paste_title, t.paste_about)
+    };
+    ui.heading(title);
+    ui.add(egui::Label::new(RichText::new(about).color(p.weak).size(12.0)).wrap());
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        if widgets::button(
-            ui,
-            Kind::Secondary,
-            Some(Icon::Paste),
-            t.paste_from_clipboard,
-        )
-        .clicked()
-        {
-            actions.push(Action::PasteInto);
-        }
-        if widgets::button(ui, Kind::Secondary, Some(Icon::Folder), t.paste_open_file).clicked() {
-            actions.push(Action::Browse(Field::Playlist));
-        }
-    });
+    if !link {
+        ui.horizontal(|ui| {
+            if widgets::button(
+                ui,
+                Kind::Secondary,
+                Some(Icon::Paste),
+                t.paste_from_clipboard,
+            )
+            .clicked()
+            {
+                actions.push(Action::PasteInto);
+            }
+            if widgets::button(ui, Kind::Secondary, Some(Icon::Folder), t.paste_open_file).clicked()
+            {
+                actions.push(Action::Browse(Field::Playlist));
+            }
+        });
+    }
     ui.add_space(4.0);
     match &form.read {
         Ok(summary) => line(ui, Some(Icon::Check), p.text, summary),
@@ -621,6 +753,12 @@ pub(super) fn ui(
                 });
                 ui.end_row();
             }
+            if let Some((found, chosen)) = &mut form.link {
+                // The page it came from travels with it, as the extension
+                // saw it: nothing to type.
+                quality_row(t, &found.qualities, chosen, ui);
+                return;
+            }
             ui.label(t.paste_referer);
             ui.add(
                 egui::TextEdit::singleline(&mut form.referer)
@@ -639,11 +777,13 @@ pub(super) fn ui(
         });
     ui.add_space(8.0);
     let running = matches!(form.check, Check::Running);
-    ui.add_enabled_ui(form.usable() && !running, |ui| {
-        if widgets::button(ui, Kind::Secondary, Some(Icon::Check), t.paste_check).clicked() {
-            actions.push(Action::CheckPasted);
-        }
-    });
+    if !link {
+        ui.add_enabled_ui(form.usable() && !running, |ui| {
+            if widgets::button(ui, Kind::Secondary, Some(Icon::Check), t.paste_check).clicked() {
+                actions.push(Action::CheckPasted);
+            }
+        });
+    }
     match &form.check {
         Check::Idle => {}
         Check::Running => {

@@ -225,10 +225,16 @@ Vivaldi and Chromium work too) watches for those requests and lists them
 under its toolbar button, with a count on it. reelgene measures the
 playlists, so the video comes first with its length, and short ones (adverts,
 previews) and other versions of it are folded away below; they can still be
-downloaded. Click **Download** beside one and it goes to reelgene,
-named after the page, with the `Referer` and `Origin` the browser sent, which
-servers often check before they hand out a video. If reelgene is closed, the
-link waits in its queue until you open it.
+downloaded. Click **Download** beside one and reelgene's window comes to
+the front with a **Download** window, as for a pasted playlist: the title
+and episode are taken from the page's title when it names one
+(`《劇名》第5集`, `Show - Episode 5`), the episode is otherwise counted on
+from the folder (or the last video), the file name can be typed over, and a
+video in several qualities offers them, the settings' choice first. Nothing
+is downloaded until **Add to the queue**. The `Referer` and `Origin` the
+browser sent go with it, which servers often check before they hand out a
+video. If reelgene is closed, the link waits in its queue, named after the
+page, until you open it.
 
 Setting it up, once:
 

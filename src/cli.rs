@@ -369,7 +369,9 @@ fn take_handed(app: &App, engine: &Engine) -> Option<Handed> {
         Valid::Show => Reply::refused("it runs in a terminal and has no window to show"),
         // Only the window opens pages in the browser and waits for them.
         Valid::Offer(_) => Reply::refused("it runs in a terminal and waits for no page"),
-        Valid::Add(links) => {
+        // A terminal has nowhere to name a video the extension sent: it is
+        // queued as it comes.
+        Valid::Add(links) | Valid::Download(links) => {
             for link in links {
                 counter.fetch_add(1, Ordering::SeqCst);
                 let (engine, tx, out) = (engine.clone(), tx.clone(), out.clone());

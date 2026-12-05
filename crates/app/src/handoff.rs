@@ -39,6 +39,10 @@ const MAX_URL_LEN: usize = 4096;
 const MAX_TITLE: usize = 300;
 const MAX_HEADERS: usize = 16;
 const MAX_HEADER_VALUE: usize = 4096;
+/// The answer to a line that is no request this reelgene knows: also what
+/// an older one says to a newer request, which the sender then falls back
+/// from (rc.23 and before say it to `download`).
+pub const NOT_A_REQUEST: &str = "not a reelgene request";
 /// How long either side waits for the other.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -52,6 +56,10 @@ pub enum Request {
     Add { urls: Vec<String> },
     /// The same, each link with its own name and headers.
     Take { links: Vec<Given> },
+    /// The browser extension's Download: read these and open each in the
+    /// window to be named, queued only once confirmed there. A reelgene
+    /// older than this refuses it, and the host hands them over with `take`.
+    Download { links: Vec<Given> },
     /// What the browser extension found on a page this reelgene opened and
     /// waits for (`awaiting.rs`): listed for the user, not read.
     Offer {
@@ -104,6 +112,8 @@ pub fn request(links: Vec<Given>) -> Request {
 pub enum Valid {
     Show,
     Add(Vec<Link>),
+    /// To be named in the window first (`Request::Download`).
+    Download(Vec<Link>),
     Offer(Offer),
 }
 
@@ -172,15 +182,15 @@ struct Envelope {
 
 /// Parse and check one request line.
 pub fn parse(line: &[u8]) -> Result<Valid, String> {
-    let envelope: Envelope =
-        serde_json::from_slice(line).map_err(|_| "not a reelgene request".to_owned())?;
+    let envelope: Envelope = serde_json::from_slice(line).map_err(|_| NOT_A_REQUEST.to_owned())?;
     if envelope.v != VERSION {
         return Err(format!("unsupported request version {}", envelope.v));
     }
-    let links = match envelope.request {
+    let (links, name_first) = match envelope.request {
         Request::Show => return Ok(Valid::Show),
-        Request::Add { urls } => urls.into_iter().map(Given::plain).collect(),
-        Request::Take { links } => links,
+        Request::Add { urls } => (urls.into_iter().map(Given::plain).collect(), false),
+        Request::Take { links } => (links, false),
+        Request::Download { links } => (links, true),
         Request::Offer {
             token,
             title,
@@ -190,11 +200,15 @@ pub fn parse(line: &[u8]) -> Result<Valid, String> {
     if links.is_empty() || links.len() > MAX_URLS {
         return Err(format!("between 1 and {MAX_URLS} links, please"));
     }
-    links
+    let links: Vec<Link> = links
         .into_iter()
         .map(check_link)
-        .collect::<Result<_, _>>()
-        .map(Valid::Add)
+        .collect::<Result<_, _>>()?;
+    Ok(if name_first {
+        Valid::Download(links)
+    } else {
+        Valid::Add(links)
+    })
 }
 
 /// An offer's checks: a token as issued, a title on one line, and links
@@ -574,10 +588,23 @@ lines","links":[{{"url":"https://cdn.example/a.m3u8"}}]"#
         assert!(
             matches!(add, Ok(Valid::Add(links)) if links.len() == 1 && links[0].headers.is_empty())
         );
+        // The extension's Download: the same checks, for the window to name.
+        let download = parse(&line(
+            r#"{"v":1,"cmd":"download","links":[{"url":"https://cdn.example/a.m3u8",
+                "title":"劇名 第5集","headers":[["Referer","https://site.example/"]]}]}"#,
+        ));
+        assert!(
+            matches!(&download, Ok(Valid::Download(links)) if links.len() == 1
+                && links[0].title.as_deref() == Some("劇名 第5集")
+                && links[0].headers.len() == 1),
+            "{download:?}"
+        );
         for bad in [
             r#"{"v":1,"cmd":"add","urls":["file:///etc/passwd"]}"#,
             r#"{"v":1,"cmd":"add","urls":["javascript:alert(1)"]}"#,
             r#"{"v":1,"cmd":"add","urls":[]}"#,
+            r#"{"v":1,"cmd":"download","links":[]}"#,
+            r#"{"v":1,"cmd":"download","links":[{"url":"file:///etc/passwd"}]}"#,
             r#"{"v":2,"cmd":"show"}"#,
             r#"{"v":1,"cmd":"delete_everything"}"#,
             "not json at all",
@@ -657,7 +684,7 @@ lines"}]}"#,
             log.lock().unwrap().push(v.clone());
             match v {
                 Valid::Show | Valid::Offer(_) => Reply::refused("no window here"),
-                Valid::Add(_) => Reply::ok(),
+                Valid::Add(_) | Valid::Download(_) => Reply::ok(),
             }
         });
         serve(&tokio::runtime::Handle::current(), &ep, handler).unwrap();

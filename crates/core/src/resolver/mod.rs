@@ -65,6 +65,12 @@ impl Discovered {
     }
 }
 
+/// A page title that names one episode (`《劇名》第6集`, `Show - Episode 6`)
+/// as its series and episode number; `None` for any other title.
+pub fn page_episode(title: &str) -> Option<(String, i64)> {
+    title::split_episode(title).map(|e| (e.series, e.index))
+}
+
 pub(crate) fn is_single(title: &str, episodes: &[EpisodeRef]) -> bool {
     matches!(episodes, [ep] if ep.title == title)
 }

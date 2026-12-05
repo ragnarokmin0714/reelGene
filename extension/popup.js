@@ -91,10 +91,9 @@ function row(link, judged) {
     if (reply.ok) {
       button.className = "done";
       button.textContent = t(reply.running ? "added" : "queued");
-      if (!reply.running) {
-        note.textContent = t("queuedNote");
-        note.hidden = false;
-      }
+      // A running reelgene opens its window to name the video first.
+      note.textContent = t(reply.running ? "openedNote" : "queuedNote");
+      note.hidden = false;
     } else {
       button.disabled = false;
       button.textContent = t("download");

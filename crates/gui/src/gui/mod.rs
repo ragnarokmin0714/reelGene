@@ -50,6 +50,8 @@ pub(crate) enum Msg {
         url: Url,
         result: Result<Box<(Discovery, Vec<QualityOption>)>, String>,
     },
+    /// A video the extension sent, read, for the window to name.
+    ToName(Box<paste::ToName>),
     /// A job queued (its title, and what it was told about its quality),
     /// or why not.
     Added {
@@ -388,10 +390,15 @@ impl Gui {
                 match result {
                     Ok(found) => {
                         let (d, qualities) = *found;
-                        self.waiting.push_back((url, d, qualities));
+                        self.waiting
+                            .push_back(desktop::Waiting::Pick(Box::new((url, d, qualities))));
                     }
                     Err(e) => self.toast(format!("{}: {e}", net::redact(&url)), true),
                 }
+            }
+            Msg::ToName(link) => {
+                self.grabbed.retain(|g| g.link.url != link.url);
+                self.waiting.push_back(desktop::Waiting::Name(link));
             }
             Msg::Added { url, result } => {
                 self.grabbed.retain(|g| g.link.url != url);
@@ -555,14 +562,32 @@ impl Gui {
         }
     }
 
-    /// Open the episode picker for the next series waiting, if it is free.
+    /// Open the episode picker for the next series waiting, or the naming
+    /// window for the next video the extension sent, if the window is free.
     fn next_pick(&mut self) {
-        if self.dialog.is_none()
-            && let Some((url, d, qualities)) = self.waiting.pop_front()
-        {
-            let pick = dialogs::Pick::new(url, d, &self.settings, self.download_dir(), qualities);
-            self.dialog = Some(Dialog::Pick(Box::new(pick)));
+        if self.dialog.is_some() {
+            return;
         }
+        self.dialog = match self.waiting.pop_front() {
+            Some(desktop::Waiting::Pick(found)) => {
+                let (url, d, qualities) = *found;
+                let pick =
+                    dialogs::Pick::new(url, d, &self.settings, self.download_dir(), qualities);
+                Some(Dialog::Pick(Box::new(pick)))
+            }
+            Some(desktop::Waiting::Name(link)) => {
+                // Opened now, not when it came: one added meanwhile is the
+                // episode this one counts on from.
+                let form = paste::PasteForm::for_link(
+                    self.t,
+                    *link,
+                    self.last_paste.as_ref(),
+                    &self.settings,
+                );
+                Some(Dialog::Paste(Box::new(form)))
+            }
+            None => None,
+        };
     }
 
     pub(crate) fn act(&mut self, action: Action) {
@@ -978,8 +1003,14 @@ fn read_playlist_file(path: &Path) -> Result<String, String> {
 impl Drop for Gui {
     fn drop(&mut self) {
         let mut waiting = std::mem::take(&mut self.waiting);
-        if let Some(Dialog::Pick(pick)) = self.dialog.take() {
-            waiting.push_front(pick.into_waiting());
+        match self.dialog.take() {
+            Some(Dialog::Pick(pick)) => waiting.push_front(pick.into_waiting()),
+            Some(Dialog::Paste(form)) => {
+                if let Some(link) = form.into_link() {
+                    waiting.push_front(desktop::Waiting::Name(link));
+                }
+            }
+            _ => {}
         }
         self.desktop.detach(Stash {
             grabbed: std::mem::take(&mut self.grabbed),
