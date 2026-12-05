@@ -18,14 +18,17 @@ for (const el of document.querySelectorAll("[data-i18n]")) {
 
 /// One message to reelgene, one reply back; a missing host is told apart
 /// because it needs setting up, not retrying. Chrome says "not found",
-/// Firefox "No such native application".
+/// Firefox "No such native application". Any other failure of the browser's
+/// own ("Error when communicating with the native messaging host") says
+/// nothing more: reelgene's log does, so point there.
 async function ask(message) {
   try {
     const reply = await api.runtime.sendNativeMessage(HOST, { v: 1, ...message });
     return reply || { ok: false, error: t("noReply") };
   } catch (err) {
     const text = String(err?.message || err);
-    return { ok: false, missing: /not found|no such native application/i.test(text), error: text };
+    const missing = /not found|no such native application/i.test(text);
+    return { ok: false, missing, error: missing ? text : `${text} ${t("seeLog")}` };
   }
 }
 

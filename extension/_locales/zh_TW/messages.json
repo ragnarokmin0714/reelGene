@@ -14,6 +14,7 @@
   "notSetUp": { "message": "尚未設定" },
   "hostError": { "message": "reelgene 沒有回應" },
   "noReply": { "message": "reelgene 沒有回覆。" },
+  "seeLog": { "message": "原因記在 reelgene 的紀錄裡：在 reelgene 打開設定，按「匯出問題回報」。" },
   "setUpHelp": { "message": "讓 reelgene 能回應這個瀏覽器：設定 → 瀏覽器 → 設定，或執行「reelgene browser install」。" },
   "measuring": { "message": "正在分辨正片和廣告…" },
   "asideTitle": { "message": "可能是廣告、預覽或另一個版本（$COUNT$）", "placeholders": { "count": { "content": "$1" } } },

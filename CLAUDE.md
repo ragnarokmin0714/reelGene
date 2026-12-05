@@ -220,7 +220,17 @@ the very executable with that origin as its first argument; Firefox passes
 the host manifest's path and the extension's ID instead
 (`browser::called_by_extension`; `main` checks before parsing a command
 line, and attaches no console: stdout is the message pipe, which is why
-`cli::add` reports through a callback). Firefox knows the extension by
+`cli::add` reports through a callback). The browser reports a host that
+misbehaves only as "Error when communicating with the native messaging
+host" (a bad length on stdout, its write meeting a closed pipe, a read
+error), so `native::run` logs its start (version, program path, arguments,
+process), each message with its outcome (`describe`/`outcome`: links
+redacted, no titles), read and write failures and panics. The release
+workflow runs `the_shipped_program_answers_the_browser` against the
+Windows exe it is about to publish (`REELGENE_SHIPPED`; a release build is
+a GUI program there, the tests' debug build is not), started directly with
+pipes, origin and `--parent-window=0`, one process a message, as Chrome
+does; a failure stops the release. Firefox knows the extension by
 `browser_specific_settings.gecko.id` (`FIREFOX_ID`, `allowed_extensions`),
 reads hosts from `~/.mozilla/native-messaging-hosts/` or
 `HKCU\Software\Mozilla\NativeMessagingHosts\<host>` (its own manifest file,

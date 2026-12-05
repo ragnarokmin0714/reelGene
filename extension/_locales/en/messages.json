@@ -14,6 +14,7 @@
   "notSetUp": { "message": "Not set up" },
   "hostError": { "message": "reelgene did not answer" },
   "noReply": { "message": "reelgene gave no reply." },
+  "seeLog": { "message": "reelgene logs what went wrong: in reelgene, Settings → Export a problem report." },
   "setUpHelp": { "message": "Let reelgene answer this browser: Settings → Browser → Set up, or run “reelgene browser install”." },
   "measuring": { "message": "Telling the video from adverts…" },
   "asideTitle": { "message": "Probably adverts, previews or another version ($COUNT$)", "placeholders": { "count": { "content": "$1" } } },

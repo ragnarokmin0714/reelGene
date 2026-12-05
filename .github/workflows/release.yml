@@ -29,6 +29,14 @@ jobs:
         run: echo "REELGENE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
       - run: cargo build --release --locked -p reelgene
       - run: Copy-Item target/release/reelgene.exe reelgene.exe
+      # The file about to ship, started as Chrome starts the extension's
+      # native messaging host (directly, with pipes). A release build is a
+      # GUI program on Windows, which CI's debug builds are not, and the
+      # browser shows nothing but "Error when communicating with the native
+      # messaging host" when that goes wrong. Fails the release if it does.
+      - name: Answer the browser as shipped
+        shell: bash
+        run: REELGENE_SHIPPED="$PWD/reelgene.exe" cargo test --release --locked -p reelgene --test cli shipped
       - uses: actions/upload-artifact@v7
         with:
           name: reelgene-windows

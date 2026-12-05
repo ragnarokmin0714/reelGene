@@ -74,7 +74,12 @@ impl Home {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_reelgene"));
+        self.program(Path::new(env!("CARGO_BIN_EXE_reelgene")), args)
+    }
+
+    /// `program` instead of the one built for the tests: a released copy.
+    fn program(&self, program: &Path, args: &[&str]) -> Command {
+        let mut cmd = Command::new(program);
         cmd.args(args)
             .env("REELGENE_HOME", &self.0)
             // No ffmpeg from the machine running the tests: the output is .ts.
@@ -102,6 +107,18 @@ impl Home {
 
     fn path(&self) -> &Path {
         &self.0
+    }
+
+    /// Every log file's lines, oldest first.
+    fn log(&self) -> String {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(self.0.join("logs"))
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        files.sort();
+        files
+            .iter()
+            .filter_map(|f| std::fs::read_to_string(f).ok())
+            .collect()
     }
 }
 
@@ -467,7 +484,24 @@ fn as_browser(
     origin: &str,
     messages: &[serde_json::Value],
 ) -> (Output, Vec<serde_json::Value>) {
-    as_started_by(home, &[origin], messages)
+    let program = Path::new(env!("CARGO_BIN_EXE_reelgene"));
+    as_chrome_starts(home, program, origin, messages)
+}
+
+/// Chrome on Windows adds the window to put a dialog over; other systems
+/// get the origin alone.
+fn as_chrome_starts(
+    home: &Home,
+    program: &Path,
+    origin: &str,
+    messages: &[serde_json::Value],
+) -> (Output, Vec<serde_json::Value>) {
+    let args: &[&str] = if cfg!(windows) {
+        &[origin, "--parent-window=0"]
+    } else {
+        &[origin]
+    };
+    run_host(home.program(program, args), messages)
 }
 
 /// The program started as a browser starts a host: `args` after its name.
@@ -476,22 +510,53 @@ fn as_started_by(
     args: &[&str],
     messages: &[serde_json::Value],
 ) -> (Output, Vec<serde_json::Value>) {
+    run_host(home.command(args), messages)
+}
+
+/// Writes `messages`, closes the pipe as a browser does when it is done,
+/// and waits a minute at most: a host that opened a window instead of
+/// answering would wait for ever.
+fn run_host(mut cmd: Command, messages: &[serde_json::Value]) -> (Output, Vec<serde_json::Value>) {
     use std::io::Read;
+    use std::time::{Duration, Instant};
     let mut input = Vec::new();
     for m in messages {
         let body = serde_json::to_vec(m).unwrap();
         input.extend((body.len() as u32).to_ne_bytes());
         input.extend(body);
     }
-    let mut child = home
-        .command(args)
+    let mut child = cmd
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(&input).unwrap();
-    let out = child.wait_with_output().unwrap();
+    let drain = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.read_to_end(&mut bytes);
+            bytes
+        })
+    };
+    let stdout = drain(Box::new(child.stdout.take().unwrap()));
+    let stderr = drain(Box::new(child.stderr.take().unwrap()));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("the host did not exit within a minute of its input closing");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let out = Output {
+        status,
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+    };
     let mut answers = Vec::new();
     let mut rest = out.stdout.as_slice();
     while !rest.is_empty() {
@@ -536,6 +601,17 @@ fn the_extension_queues_links_with_the_referer_they_need() {
         answers[1],
         json!({ "ok": true, "running": false, "queued": 1 })
     );
+    // What the browser cannot show is in the log, the link's secret not.
+    let log = home.log();
+    assert!(log.contains("started by the browser as "), "{log}");
+    assert!(log.contains("hello: reelgene is not open"), "{log}");
+    assert!(
+        log.contains(&format!(
+            "add 1 link ({base}/referer/ep01/index.m3u8?…): 1 queued for the next start"
+        )),
+        "{log}"
+    );
+    assert!(!log.contains("sig=abc"), "{log}");
 
     // Queued for the next start, under the page's title; the download only
     // works because the Referer was kept with the job.
@@ -651,6 +727,59 @@ fn only_our_extension_is_answered() {
     );
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(answers[0]["ok"], false);
+}
+
+/// The program as released, run as Chrome runs a host: started directly
+/// with two pipes, one process for each message. Only when
+/// `REELGENE_SHIPPED` names the file (the release workflow sets it): on
+/// Windows a release build is a GUI program, which the debug build the
+/// other tests start is not.
+#[test]
+fn the_shipped_program_answers_the_browser() {
+    use serde_json::json;
+    let Some(program) = std::env::var_os("REELGENE_SHIPPED").map(PathBuf::from) else {
+        return;
+    };
+    let base = serve(HashMap::from([
+        ("/referer/ep01/index.m3u8", playlist()),
+        ("/referer/ep01/seg000.ts", b"guarded-".to_vec()),
+        ("/referer/ep01/seg001.ts", b"video".to_vec()),
+    ]));
+    let home = Home::new("shipped");
+    let url = format!("{base}/referer/ep01/index.m3u8?sig=abc");
+    let link = json!({ "url": url, "title": "A Page", "referer": "https://site.example/watch" });
+    let ask = |message: serde_json::Value| {
+        let (out, answers) = as_chrome_starts(&home, &program, EXTENSION, &[message]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert_eq!(answers.len(), 1, "{answers:?} {}", text(&out));
+        answers.into_iter().next().unwrap()
+    };
+
+    let hello = ask(json!({ "v": 1, "cmd": "hello" }));
+    assert_eq!(hello["ok"], true, "{hello}");
+    assert_eq!(hello["running"], false, "{hello}");
+    // A tag's build says the tag's version.
+    if let Ok(version) = std::env::var("REELGENE_VERSION") {
+        assert_eq!(hello["version"], version.as_str(), "{hello}");
+    }
+    let measured = ask(json!({ "v": 1, "cmd": "measure", "links": [link] }));
+    assert_eq!(measured["ok"], true, "{measured}");
+    assert_eq!(measured["measured"][0]["verdict"], "video", "{measured}");
+    let added = ask(json!({ "v": 1, "cmd": "add", "links": [link] }));
+    assert_eq!(
+        added,
+        json!({ "ok": true, "running": false, "queued": 1 }),
+        "{added}"
+    );
+
+    let log = home.log();
+    assert_eq!(
+        log.matches("started by the browser as ").count(),
+        3,
+        "{log}"
+    );
+    assert!(log.contains(": 1 queued for the next start"), "{log}");
+    assert!(!log.contains("sig=abc"), "{log}");
 }
 
 #[test]

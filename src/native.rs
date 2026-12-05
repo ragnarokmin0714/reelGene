@@ -6,6 +6,11 @@
 //! stdin and reads the answers from stdout; nothing else may be written
 //! there. Links go to the reelgene that is running, as `reelgene add` would
 //! hand them over, or into the queue for the next time it opens.
+//!
+//! The browser shows only "Error when communicating with the native
+//! messaging host" when something goes wrong here, so every start, message,
+//! answer and failure goes to the log file (links redacted), where a problem
+//! report picks it up.
 
 use crate::cli::{self, AddArgs};
 use reelgene_app::app::{App, OpenError};
@@ -13,6 +18,7 @@ use reelgene_app::browser::{self, Answer, Asked};
 use reelgene_app::handoff::{self, Given, Reply};
 use reelgene_app::instance::{Instance, LockError};
 use reelgene_app::places::Places;
+use reelgene_core::net::redact;
 use std::process::ExitCode;
 
 /// The extension, when a browser started this program for one: its origin
@@ -23,32 +29,127 @@ pub fn caller() -> Option<String> {
 }
 
 pub fn run(rt: &tokio::runtime::Runtime, caller: &str) -> ExitCode {
+    if let Ok(places) = Places::detect() {
+        reelgene_app::logging::init(&places.data_dir);
+        log_panics();
+    }
     // The browser only starts us for the extension the manifest allows; one
     // that is not ours means something else started the program.
     if !browser::is_ours(caller) {
+        log::warn!("started for an extension that is not ours: {caller}");
         eprintln!("reelgene: not our extension: {caller}");
         return ExitCode::FAILURE;
     }
+    // Which program the browser starts: a host manifest left pointing at an
+    // older copy is one way to get a browser's error and no answer.
+    let program = std::env::current_exe()
+        .map_or_else(|e| format!("(unknown: {e})"), |p| p.display().to_string());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    log::info!(
+        "{} started by the browser as {program} {}, process {}",
+        reelgene_app::VERSION,
+        args.join(" "),
+        std::process::id()
+    );
     let (mut input, mut output) = (std::io::stdin().lock(), std::io::stdout().lock());
+    let mut answered = 0;
     loop {
         let answer = match browser::read_message(&mut input) {
             Ok(Some(message)) => rt.block_on(answer(&message)),
-            Ok(None) => return ExitCode::SUCCESS,
+            Ok(None) => {
+                if answered == 0 {
+                    log::warn!("the browser closed the connection without asking anything");
+                }
+                return ExitCode::SUCCESS;
+            }
             Err(e) => {
+                log::warn!("cannot read the browser's message: {e}");
                 let _ = browser::write_message(&mut output, &Answer::refused(e.to_string()));
                 return ExitCode::FAILURE;
             }
         };
-        if browser::write_message(&mut output, &answer).is_err() {
+        if let Err(e) = browser::write_message(&mut output, &answer) {
+            log::warn!("cannot answer the browser: {e}");
             return ExitCode::FAILURE;
         }
+        answered += 1;
     }
 }
 
+/// A panic's message goes to stderr, which no browser keeps: log it too.
+fn log_panics() {
+    let shown = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log::error!("crashed: {info}");
+        log::logger().flush();
+        shown(info);
+    }));
+}
+
 async fn answer(message: &[u8]) -> Answer {
-    match browser::parse(message) {
-        Err(why) => Answer::refused(why),
-        Ok(Asked::Hello) => match running() {
+    let asked = match browser::parse(message) {
+        Ok(asked) => asked,
+        Err(why) => {
+            log::warn!("refused a message: {why}");
+            return Answer::refused(why);
+        }
+    };
+    let what = describe(&asked);
+    let answer = reply(asked).await;
+    match (&answer.error, answer.ok) {
+        (Some(why), _) => log::warn!("{what}: refused: {why}"),
+        (None, ok) => log::info!("{what}: {}", outcome(&answer, ok)),
+    }
+    answer
+}
+
+/// What was asked, fit for the log: links redacted, no titles.
+fn describe(asked: &Asked) -> String {
+    let links = |urls: Vec<String>| {
+        let n = urls.len();
+        let s = if n == 1 { "" } else { "s" };
+        format!("{n} link{s} ({})", urls.join(", "))
+    };
+    match asked {
+        Asked::Hello => "hello".into(),
+        Asked::Add(given) => format!(
+            "add {}",
+            links(
+                given
+                    .iter()
+                    .map(|g| url::Url::parse(&g.url)
+                        .map_or_else(|_| "not a link".into(), |u| redact(&u)))
+                    .collect()
+            )
+        ),
+        Asked::Measure(asked) => format!(
+            "measure {}",
+            links(asked.iter().map(|l| redact(&l.url)).collect())
+        ),
+        Asked::Offer(offer) => format!(
+            "offer {}",
+            links(offer.links.iter().map(|l| redact(&l.url)).collect())
+        ),
+    }
+}
+
+fn outcome(answer: &Answer, ok: bool) -> String {
+    if !ok {
+        return "not done".into();
+    }
+    match (answer.running, answer.queued, &answer.measured) {
+        (_, _, Some(judged)) => format!("measured {}", judged.len()),
+        (Some(true), Some(n), _) => format!("{n} handed to the reelgene open"),
+        (Some(false), Some(n), _) => format!("{n} queued for the next start"),
+        (Some(true), None, _) => "reelgene is open".into(),
+        (Some(false), None, _) => "reelgene is not open".into(),
+        (None, ..) => "done".into(),
+    }
+}
+
+async fn reply(asked: Asked) -> Answer {
+    match asked {
+        Asked::Hello => match running() {
             Ok(running) => Answer {
                 ok: true,
                 version: Some(reelgene_app::VERSION),
@@ -57,9 +158,9 @@ async fn answer(message: &[u8]) -> Answer {
             },
             Err(e) => Answer::refused(e),
         },
-        Ok(Asked::Add(links)) => add(links).await.unwrap_or_else(Answer::refused),
-        Ok(Asked::Measure(links)) => measure(&links).await.unwrap_or_else(Answer::refused),
-        Ok(Asked::Offer(offer)) => offer_to_window(offer).await.unwrap_or_else(Answer::refused),
+        Asked::Add(links) => add(links).await.unwrap_or_else(Answer::refused),
+        Asked::Measure(links) => measure(&links).await.unwrap_or_else(Answer::refused),
+        Asked::Offer(offer) => offer_to_window(offer).await.unwrap_or_else(Answer::refused),
     }
 }
 

@@ -245,6 +245,14 @@ another folder is found again the next time its window opens.
 **Remove** in Settings (or `reelgene browser remove`) undoes step 1; remove
 the extension in the browser yourself.
 
+**When the extension says "Error when communicating with the native
+messaging host".** The browser tells no more than that, so reelgene writes
+down each time a browser starts it, what it was asked and how that went,
+links without their secrets. **Settings → Export a problem report** puts
+those lines in one text file with the rest. If there are none at the time
+of the error, the browser started some other program: press **Set up**
+again in the reelgene you use.
+
 **When reelgene finds no video on a page.** Some players build the video's
 address in scripts, which only a browser runs, so reelgene cannot see it.
 Such a page stays in the detected links as *No video found here*, with
