@@ -1,9 +1,18 @@
 // The list of video links found in the current tab, each with a button that
 // hands it to reelgene through Native Messaging. reelgene measures the
-// playlists, so the video comes first and adverts, previews and other
-// versions of it are set apart (`arrange`).
+// playlists of the page the tab shows, so its video comes first and adverts,
+// previews and other versions of it are set apart (`arrange`); links found
+// on pages the tab showed before are set apart too (`byPage`).
 
-import { arrange, awaitedToken, clock, extensionVersion, HOST } from "./sniff.js";
+import {
+  arrange,
+  awaitedToken,
+  byPage,
+  clock,
+  extensionVersion,
+  fitting,
+  HOST,
+} from "./sniff.js";
 
 // Firefox's `browser` returns promises everywhere; Chrome's `chrome` does in
 // Manifest V3.
@@ -73,7 +82,9 @@ function row(link, judged) {
   if (judged?.live) facts.push(t("live"));
   else if (judged?.secs) facts.push(clock(judged.secs));
   if (judged?.verdict === "version") facts.push(t("versionNote"));
-  if (judged?.verdict === "short" || judged?.verdict === "advert") facts.push(t("advertNote"));
+  if (judged?.verdict === "short") facts.push(t("shortNote"));
+  // What gave it away: an advert network's host, or a word in the address.
+  if (judged?.verdict === "advert") facts.push(judged.why ? t("advertWhy", judged.why) : t("advertNote"));
   where.textContent = facts.join(" · ");
   what.append(name, where);
   const button = document.createElement("button");
@@ -114,33 +125,46 @@ function show(links, judged) {
   $("aside").hidden = aside.length === 0;
 }
 
+/// Links found on pages the tab showed before, newest first and not judged:
+/// they are not what the page shows now.
+function showEarlier(links) {
+  const newest = [...links].reverse();
+  $("earlier-list").replaceChildren(...newest.map((link) => row(link, null)));
+  $("earlier-title").textContent = t("earlierTitle", String(links.length));
+  $("earlier").hidden = links.length === 0;
+}
+
 async function main() {
   const [tab] = await api.tabs.query({ active: true, currentWindow: true });
   const key = `tab:${tab?.id}`;
-  const links = tab ? (await api.storage.session.get(key))[key] || [] : [];
+  const found = tab ? (await api.storage.session.get(key))[key] || [] : [];
+  const { here: links, earlier } = byPage(found, tab?.url || "");
   // A tab reelgene opened sends what it finds by itself.
   $("awaiting").hidden = !(tab?.url && awaitedToken(tab.url));
   // Newest first until reelgene has judged them: the video playing now is
   // the last one found.
   show(links);
+  showEarlier(earlier);
   $("empty").hidden = links.length > 0;
   const hello = await ask({ cmd: "hello" });
   showStatus(hello);
-  const playlists = links
-    .map((link, i) => ({ link, i }))
+  const newest = links
+    .map((link, i) => ({ link, i, ask: { url: link.url, referer: link.referer, origin: link.origin } }))
     .filter((p) => p.link.kind === "playlist")
     .slice(-MAX_MEASURE);
+  // As many of the newest as one message to reelgene holds.
+  const fit = fitting(newest.map((p) => p.ask));
+  const playlists = newest.slice(newest.length - fit.length);
   if (!hello.ok || playlists.length < 2) return;
   $("measuring").hidden = false;
-  const reply = await ask({
-    cmd: "measure",
-    links: playlists.map(({ link }) => ({ url: link.url, referer: link.referer, origin: link.origin })),
-  });
+  const reply = await ask({ cmd: "measure", links: fit });
   $("measuring").hidden = true;
   if (!reply.ok || !Array.isArray(reply.measured)) return;
+  // reelgene numbers them as asked; the list numbers them among all links.
   const judged = [];
   playlists.forEach((p, n) => {
-    judged[p.i] = reply.measured[n];
+    const m = reply.measured[n];
+    judged[p.i] = m && { ...m, of: playlists[m.of]?.i };
   });
   show(links, judged);
 }

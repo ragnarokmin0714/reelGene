@@ -230,9 +230,29 @@ have gone by before the handed job's message arrived.
 **The browser extension** (`extension/`, `app/browser.rs`, `src/native.rs`).
 An MV3 extension for Chromium browsers watches `webRequest` for playlists
 (`.m3u8` or an mpegurl type) and video files (by type or extension, 1 MiB
-or more, and only while the tab has no playlist: with one, they are its
+or more, and only while their page has no playlist: with one, they are its
 pieces), keeps a list per tab in `storage.session`, and the popup sends one
-over Native Messaging. Never a localhost port. Only the request's `Referer`
+over Native Messaging. A list starts anew when a page *commits* in the
+tab (`webNavigation.onCommitted`, frame 0: a reload, another address, one
+back from the cache), not when its request starts: until the commit the
+page being left still plays and fetches, and up to rc.24 its links came
+back after a reload (Roger, 2026-12-06; reproduced in Chromium, a reload
+listed the old and the new link). A frame that commits another page drops
+the links of that frame and its child frames (a player frame switching
+episodes); requests of prerendered, unloading or bfcached documents
+(`documentLifecycle`) are not taken; a prerender's commit clears nothing.
+Each link keeps the tab's address when found (`page`, no fragment), and
+`byPage` gives the popup this page's links and folds the earlier pages'
+(a site switching episodes by `pushState`); only this page's playlists are
+measured, and the badge counts them. The playing video leads the popup
+(`arrange`: a video another link is a version of, as the player read its
+quality list), then the longest. Links over 4096 characters (what
+`handoff` refuses, failing the whole message) and longer Referers are not
+kept, titles are cut to 200, and `measure` and `offer` messages keep the
+newest links that fit 60 KiB (`fitting`), under the 64 KiB caps. Measuring
+is asked by opening the popup, not by a click, so `browser::may_measure`
+skips a local-network link whose Referer is public (`net::may_follow`);
+Download, which the user clicked, is not limited so. Never a localhost port. Only the request's `Referer`
 and `Origin` travel with it (read with `extraHeaders`), never cookies or
 `Authorization`: those would be session credentials stored in the queue,
 and replaying a site's sign-in is not reelgene's business. The extension's
@@ -333,7 +353,9 @@ DRM) is listed as a `PageWait`; **Open in browser** opens it with
 extension's background notes a tab whose address carries a token, and
 offers that tab's finds by itself (`offer`, 3 s after its requests settle,
 again as more come, at most 20, the newest 12 links); a tab that offered
-and then went to another host stops. The host passes the offer to the
+and then went to another host stops, and so does one whose offer was
+refused (a page can write a made-up token into its own address; each try
+then costs it a refused offer, not twenty). The host passes the offer to the
 running window (`handoff::Request::Offer`; the terminal refuses it), which
 checks the token, measures the playlists as the popup does (`sift`), and
 lists them among the detected links with the page's title, adverts set

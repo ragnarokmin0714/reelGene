@@ -3,18 +3,25 @@ import assert from "node:assert/strict";
 import {
   arrange,
   awaitedToken,
+  byPage,
   classify,
   clock,
   extensionVersion,
+  fitting,
   keyOf,
   MAX_OFFER_LINKS,
   MAX_PER_TAB,
+  MAX_TITLE,
+  MAX_URL,
+  MESSAGE_BUDGET,
   MIN_VIDEO_BYTES,
   nameOf,
   offerMessage,
   originHeaders,
+  pageOf,
   remember,
   sizeOf,
+  withoutFrame,
 } from "../sniff.js";
 
 const ok = (url, type = "", size = null) => classify({ url, status: 200, type, size });
@@ -24,6 +31,13 @@ test("playlists by name or by type", () => {
   assert.equal(ok("https://cdn.example/play", "application/vnd.apple.mpegurl"), "playlist");
   assert.equal(ok("https://cdn.example/play", "audio/x-mpegURL; charset=utf-8"), "playlist");
   assert.equal(classify({ url: "https://cdn.example/a.m3u8", status: 403, type: "" }), null);
+});
+
+test("a link reelgene would refuse for its length is not kept", () => {
+  const long = `https://cdn.example/a.m3u8?sig=${"x".repeat(MAX_URL)}`;
+  assert.equal(ok(long), null);
+  const referer = `https://site.example/${"x".repeat(MAX_URL)}`;
+  assert.deepEqual(originHeaders([{ name: "Referer", value: referer }]), {});
 });
 
 test("whole videos, but not stream pieces or previews", () => {
@@ -64,6 +78,41 @@ test("a tab's list: renewed links move, playlists push videos out, capped", () =
   for (let i = 0; i < MAX_PER_TAB + 5; i++) list = remember(list, e(`k${i}`));
   assert.equal(list.length, MAX_PER_TAB);
   assert.equal(list.at(-1).key, `k${MAX_PER_TAB + 4}`);
+  // Another page's playlist leaves this page's video files be.
+  const on = (key, kind, page) => ({ ...e(key, kind), page });
+  list = remember([on("p", "playlist", "https://s.example/1")], on("v", "video", "https://s.example/2"));
+  assert.deepEqual(list.map((x) => x.key), ["p", "v"]);
+});
+
+test("links are told apart by the page the tab showed when they were found", () => {
+  const at = (key, page) => ({ key, page });
+  const links = [at("ep1", "https://s.example/watch?ep=1"), at("ep2", "https://s.example/watch?ep=2")];
+  const keys = ({ here, earlier }) => [here.map((l) => l.key), earlier.map((l) => l.key)];
+  assert.deepEqual(keys(byPage(links, "https://s.example/watch?ep=2#t=30")), [["ep2"], ["ep1"]]);
+  assert.deepEqual(keys(byPage(links, "https://s.example/watch?ep=1")), [["ep1"], ["ep2"]]);
+  // The site tidied its address after the player loaded: the newest finds.
+  assert.deepEqual(keys(byPage(links, "https://s.example/watch?ep=2&from=home")), [["ep2"], ["ep1"]]);
+  // Another page altogether, whose player has found nothing yet.
+  assert.deepEqual(keys(byPage(links, "https://s.example/other")), [[], ["ep1", "ep2"]]);
+  assert.deepEqual(keys(byPage([{ key: "old" }], "https://s.example/")), [["old"], []]);
+  assert.equal(pageOf("https://s.example/a?b=1#c"), "https://s.example/a?b=1");
+  assert.equal(pageOf("not a page"), "");
+  assert.equal(pageOf(`https://s.example/${"x".repeat(2 * MAX_URL)}`).length, MAX_URL);
+});
+
+test("a frame that loads another page takes its links and its frames' with it", () => {
+  const at = (key, frame, parent) => ({ key, frame, parent });
+  const list = [at("top", 0, -1), at("player", 3, 0), at("inner", 7, 3), at("ad", 5, 0)];
+  assert.deepEqual(withoutFrame(list, 3).map((l) => l.key), ["top", "ad"]);
+});
+
+test("a message keeps the newest links that fit reelgene's limit", () => {
+  const links = Array.from({ length: 30 }, (_, i) => ({ url: `https://c.example/${i}/${"x".repeat(4000)}` }));
+  const fit = fitting(links);
+  assert.ok(fit.length > 0 && fit.length < links.length);
+  assert.equal(fit.at(-1), links.at(-1), "the newest kept");
+  assert.ok(new TextEncoder().encode(JSON.stringify(fit)).length <= MESSAGE_BUDGET);
+  assert.deepEqual(fitting(links.slice(0, 3)), links.slice(0, 3));
 });
 
 test("only where a request came from, never credentials", () => {
@@ -88,8 +137,12 @@ test("the video first, adverts and other versions apart", () => {
   ];
   const names = (rows) => rows.map((r) => r.link.url.split("/").pop());
   const { main, aside } = arrange(links, judged);
-  assert.deepEqual(names(main), ["ep2.m3u8", "main.m3u8", "odd.m3u8"]);
+  // The player read main's other quality: main is the one playing.
+  assert.deepEqual(names(main), ["main.m3u8", "ep2.m3u8", "odd.m3u8"]);
   assert.deepEqual(names(aside), ["alt.m3u8", "ad.m3u8"]);
+  // Otherwise the longest leads.
+  const unplayed = judged.map((j) => (j.verdict === "version" ? { verdict: "video", secs: 1500 } : j));
+  assert.deepEqual(names(arrange(links, unplayed).main), ["ep2.m3u8", "alt.m3u8", "main.m3u8", "odd.m3u8"]);
   // Before an answer, or without one: everything, newest first.
   assert.deepEqual(names(arrange(links).main), ["ep2.m3u8", "odd.m3u8", "alt.m3u8", "main.m3u8", "ad.m3u8"]);
   assert.deepEqual(arrange(links).aside, []);
@@ -129,6 +182,7 @@ test("an offer holds the newest links, with no more than where they came from", 
   assert.equal(message.links.length, MAX_OFFER_LINKS);
   assert.equal(message.links.at(-1).url, links.at(-1).url, "the newest kept");
   assert.deepEqual(Object.keys(message.links[0]).sort(), ["origin", "referer", "url"]);
+  assert.equal(offerMessage(token, "t".repeat(MAX_TITLE + 50), links).title.length, MAX_TITLE);
 });
 
 test("the extension's version is reelgene's, in numbers", () => {

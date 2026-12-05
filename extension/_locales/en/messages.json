@@ -9,7 +9,7 @@
   "openedNote": { "message": "reelgene opened its window: name the video there and press Add to the queue." },
   "queued": { "message": "Queued" },
   "queuedNote": { "message": "reelgene is closed: it downloads this once you open it." },
-  "empty": { "message": "No video found on this page yet. Start playing it, then look again." },
+  "empty": { "message": "No video found on this page yet. Start playing it, then look again; if it is still not here, reload the page and play it once more." },
   "open": { "message": "reelgene is open" },
   "closed": { "message": "reelgene is closed" },
   "reloadNote": { "message": "reelgene is now $VERSION$: reload this extension on the browser's Extensions page to use its new version.", "placeholders": { "version": { "content": "$1" } } },
@@ -20,8 +20,11 @@
   "setUpHelp": { "message": "Let reelgene answer this browser: Settings → Browser → Set up, or run “reelgene browser install”." },
   "measuring": { "message": "Telling the video from adverts…" },
   "asideTitle": { "message": "Probably adverts, previews or another version ($COUNT$)", "placeholders": { "count": { "content": "$1" } } },
-  "advertNote": { "message": "short: probably an advert or preview" },
-  "versionNote": { "message": "another version of the video above" },
+  "advertNote": { "message": "its address reads like an advert's or a preview's" },
+  "advertWhy": { "message": "its address reads like an advert's or a preview's ($WHY$)", "placeholders": { "why": { "content": "$1" } } },
+  "shortNote": { "message": "much shorter than the video: probably an advert or preview" },
+  "versionNote": { "message": "another quality or version of the video above" },
+  "earlierTitle": { "message": "Found on pages this tab showed before ($COUNT$)", "placeholders": { "count": { "content": "$1" } } },
   "live": { "message": "live" },
   "awaiting": { "message": "reelgene opened this page: videos found here are sent to its list by themselves." }
 }

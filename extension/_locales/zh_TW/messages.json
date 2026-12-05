@@ -9,7 +9,7 @@
   "openedNote": { "message": "reelgene 已跳出下載視窗：在那裡取好名字，按「加入佇列」就會下載。" },
   "queued": { "message": "已排入" },
   "queuedNote": { "message": "reelgene 沒有開著：下次開啟時就會下載。" },
-  "empty": { "message": "這個網頁還沒找到影片。先播放影片，再打開看看。" },
+  "empty": { "message": "這個網頁還沒找到影片。先播放影片，再打開看看；還是沒有的話，重新整理網頁再播一次。" },
   "open": { "message": "reelgene 已開啟" },
   "closed": { "message": "reelgene 未開啟" },
   "reloadNote": { "message": "reelgene 已更新為 $VERSION$：到瀏覽器的「擴充功能」頁把這個外掛重新載入，才會換成新版。", "placeholders": { "version": { "content": "$1" } } },
@@ -20,8 +20,11 @@
   "setUpHelp": { "message": "讓 reelgene 能回應這個瀏覽器：設定 → 瀏覽器 → 設定，或執行「reelgene browser install」。" },
   "measuring": { "message": "正在分辨正片和廣告…" },
   "asideTitle": { "message": "可能是廣告、預覽或另一個版本（$COUNT$）", "placeholders": { "count": { "content": "$1" } } },
-  "advertNote": { "message": "很短：可能是廣告或預覽" },
-  "versionNote": { "message": "上面那部影片的另一個版本" },
+  "advertNote": { "message": "網址看起來像廣告或預覽" },
+  "advertWhy": { "message": "網址看起來像廣告或預覽（$WHY$）", "placeholders": { "why": { "content": "$1" } } },
+  "shortNote": { "message": "比這頁的影片短很多：可能是廣告或預覽" },
+  "versionNote": { "message": "上面那部影片的另一個畫質或版本" },
+  "earlierTitle": { "message": "這個分頁之前的網頁找到的（$COUNT$）", "placeholders": { "count": { "content": "$1" } } },
   "live": { "message": "直播" },
   "awaiting": { "message": "這一頁是 reelgene 開的：找到的影片會自動送到 reelgene 的清單。" }
 }

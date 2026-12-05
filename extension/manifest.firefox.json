@@ -4,7 +4,7 @@
   "description": "__MSG_description__",
   "version": "0.1.0",
   "default_locale": "en",
-  "permissions": ["webRequest", "nativeMessaging", "storage"],
+  "permissions": ["webRequest", "webNavigation", "nativeMessaging", "storage"],
   "host_permissions": ["<all_urls>"],
   "background": { "scripts": ["background.js"], "type": "module" },
   "browser_specific_settings": {

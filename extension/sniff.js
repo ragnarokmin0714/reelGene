@@ -24,6 +24,14 @@ const VIDEO_EXTS = ["mp4", "m4v", "webm", "mov", "mkv", "flv"];
 export const MIN_VIDEO_BYTES = 1024 * 1024;
 // Links kept for one tab; the oldest go first.
 export const MAX_PER_TAB = 50;
+// reelgene refuses a link longer than this (`handoff.rs`), and with it every
+// link sent in the same message, so such a link is never kept.
+export const MAX_URL = 4096;
+// A page title is cut to this; reelgene cuts it there too (`browser.rs`).
+export const MAX_TITLE = 200;
+// reelgene reads a message of at most 64 KiB (`browser::MAX_MESSAGE`) and
+// passes it on in one of at most 64 KiB (`handoff::MAX_REQUEST`).
+export const MESSAGE_BUDGET = 60 * 1024;
 
 /// `"playlist"`, `"video"`, or `null` for anything else.
 ///
@@ -31,6 +39,7 @@ export const MAX_PER_TAB = 50;
 /// file's length when the response tells it (else `null`).
 export function classify({ url, status, type, size }) {
   if (status < 200 || status > 299) return null;
+  if (url.length > MAX_URL) return null;
   let u;
   try {
     u = new URL(url);
@@ -84,15 +93,72 @@ export function nameOf(url) {
 }
 
 /// Add `entry` to a tab's list: a link seen before moves to the end with its
-/// newest URL. Videos are listed only while no playlist is: with a playlist
-/// around, video files are its pieces.
+/// newest URL. A page's videos are listed only while it has no playlist:
+/// with a playlist around, video files are its pieces.
 export function remember(list, entry) {
-  let next = list.filter((e) => e.key !== entry.key);
+  const next = list.filter((e) => e.key !== entry.key);
   next.push(entry);
-  if (next.some((e) => e.kind === "playlist")) {
-    next = next.filter((e) => e.kind === "playlist");
+  const streamed = new Set(next.filter((e) => e.kind === "playlist").map((e) => e.page));
+  return next.filter((e) => e.kind === "playlist" || !streamed.has(e.page)).slice(-MAX_PER_TAB);
+}
+
+/// A page's address as links are grouped by: without its fragment, which
+/// never reaches the server, and no longer than a link may be, so a page
+/// cannot fill the extension's storage with its address.
+export function pageOf(url) {
+  try {
+    const u = new URL(url);
+    u.hash = "";
+    return u.href.slice(0, MAX_URL);
+  } catch {
+    return "";
   }
-  return next.slice(-MAX_PER_TAB);
+}
+
+/// The links of the page the tab shows now (`here`), and those of pages it
+/// showed before (`earlier`): a site that plays another episode without
+/// loading a new page only changes its address. When nothing was found at the
+/// tab's address but the newest finds were made at the same path with
+/// another query (a site tidying its address after the player loaded), those
+/// are this page's.
+export function byPage(links, tabUrl) {
+  const page = pageOf(tabUrl);
+  let current = page;
+  if (!links.some((l) => l.page === page) && links.length > 0) {
+    const newest = links.at(-1).page;
+    if (samePath(newest, page)) current = newest;
+  }
+  // Links kept before pages were told apart belong to no page in particular.
+  const here = (l) => !l.page || l.page === current;
+  return { here: links.filter(here), earlier: links.filter((l) => !here(l)) };
+}
+
+function samePath(a, b) {
+  try {
+    const [x, y] = [new URL(a), new URL(b)];
+    return x.origin === y.origin && x.pathname === y.pathname;
+  } catch {
+    return false;
+  }
+}
+
+/// A frame that loads another page (the player's frame going to another
+/// episode) takes its links with it, and those of the frames inside it.
+export function withoutFrame(list, frameId) {
+  return list.filter((e) => e.frame !== frameId && e.parent !== frameId);
+}
+
+/// The newest of `links` that fit in one message to reelgene, in their
+/// order; the oldest are left out first.
+export function fitting(links, budget = MESSAGE_BUDGET) {
+  const bytes = (v) => new TextEncoder().encode(JSON.stringify(v)).length + 1;
+  let used = 0;
+  let from = links.length;
+  while (from > 0 && used + bytes(links[from - 1]) <= budget) {
+    used += bytes(links[from - 1]);
+    from--;
+  }
+  return links.slice(from);
 }
 
 /// Only where the request came from, never who made it: cookies and
@@ -101,7 +167,7 @@ export function originHeaders(headers) {
   const out = {};
   for (const h of headers || []) {
     const name = h.name.toLowerCase();
-    if (name === "referer" || name === "origin") out[name] = h.value;
+    if ((name === "referer" || name === "origin") && h.value.length <= MAX_URL) out[name] = h.value;
   }
   return out;
 }
@@ -121,17 +187,24 @@ function decode(s) {
 }
 
 /// The list as the popup shows it, once reelgene has judged the playlists
-/// (`judged[i]` for `links[i]`, or missing): the video first, longest first;
-/// then whatever was not judged, newest first; and apart, the ones that look
-/// like adverts, previews or another version of the video.
+/// (`judged[i]` for `links[i]`, or missing; a version's `of` is an index in
+/// `links` too): the videos first, the one playing first (the player went on
+/// to read one of its qualities, which is a version of it), then longest
+/// first; then whatever was not judged, newest first; and apart, the ones
+/// that look like adverts, previews or another version of the video.
 export function arrange(links, judged = []) {
   const rows = links.map((link, i) => ({ link, judged: judged[i] || null, i }));
   const verdict = (r) => r.judged?.verdict || "unknown";
   const aside = (r) => ["short", "advert", "version"].includes(verdict(r));
   const newest = (a, b) => b.i - a.i;
+  const playing = new Set(rows.filter((r) => verdict(r) === "version").map((r) => r.judged.of));
+  const first = (r) => (playing.has(r.i) ? 1 : 0);
   const videos = rows
     .filter((r) => verdict(r) === "video")
-    .sort((a, b) => (b.judged.secs || 0) - (a.judged.secs || 0) || newest(a, b));
+    .sort(
+      (a, b) =>
+        first(b) - first(a) || (b.judged.secs || 0) - (a.judged.secs || 0) || newest(a, b),
+    );
   const rest = rows.filter((r) => verdict(r) !== "video" && !aside(r)).sort(newest);
   return { main: [...videos, ...rest], aside: rows.filter(aside).sort(newest) };
 }
@@ -174,12 +247,14 @@ export function offerMessage(token, title, links) {
     v: 1,
     cmd: "offer",
     token,
-    title: title || undefined,
-    links: links.slice(-MAX_OFFER_LINKS).map((l) => ({
-      url: l.url,
-      referer: l.referer,
-      origin: l.origin,
-    })),
+    title: title ? title.slice(0, MAX_TITLE) : undefined,
+    links: fitting(
+      links.slice(-MAX_OFFER_LINKS).map((l) => ({
+        url: l.url,
+        referer: l.referer,
+        origin: l.origin,
+      })),
+    ),
   };
 }
 

@@ -224,8 +224,13 @@ video file. The reelgene extension for Chrome, Edge and Firefox (Brave,
 Vivaldi and Chromium work too) watches for those requests and lists them
 under its toolbar button, with a count on it. reelgene measures the
 playlists, so the video comes first with its length, and short ones (adverts,
-previews) and other versions of it are folded away below; they can still be
-downloaded. Click **Download** beside one and reelgene's window comes to
+previews), ones served by advert networks and other qualities of it are
+folded away below, each saying why; they can still be downloaded. Two
+videos that only run as long (this episode and the next one the site loads
+ahead) both stay in the list, the one playing first. Reloading the page
+starts a new list; on a site that goes to another episode without loading
+a new page, what was found before is folded away under the current
+episode's links. Click **Download** beside one and reelgene's window comes to
 the front with a **Download** window, as for a pasted playlist: the title
 and episode are taken from the page's title when it names one
 (`《劇名》第5集`, `Show - Episode 5`), the episode is otherwise counted on
