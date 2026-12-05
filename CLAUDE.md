@@ -17,13 +17,17 @@ hours, yt-dlp) followed on 2026-10-19; about 190 tests. What is held back
 for later is in `ROADMAP.md`.
 
 **Not yet verified, and the first things to check:**
-- **Windows has never been compiled or run.** The development machine has no
-  MSVC tools, so everything under `cfg(windows)` (tray-icon, PlaySound,
-  console attach, locale, reduced motion, Mark of the Web, the hand-off
-  pipe, toasts, explorer `/select`) is checked by CI only.
-- **The window has never been seen.** The development machine has no
-  display; layout, CJK rendering through the system font fallback, the tray
-  and sounds need a look on a real desktop.
+- **Windows is never built here.** The development machine has no MSVC
+  tools: `cfg(windows)` code (tray-icon, PlaySound, console attach, locale,
+  reduced motion, Mark of the Web, the hand-off pipe, toasts, explorer
+  `/select`) is type-checked by a Windows-target clippy with a stub C
+  compiler and tested by CI. Roger has used the release candidates on
+  Windows since rc.12 (2026-11-14); his Chrome's "Error when communicating
+  with the native messaging host" (2026-11-29) is still unexplained.
+- **The window is seen in pictures, not on a desktop.** The kittest
+  screenshots (`--features screenshots`) and, on 2026-12-05, the real
+  binary on a private Xvfb display (Mesa EGL, software GL) with Chinese
+  titles. Never seen: the tray, sounds, display scaling, a compositor.
 - The browser extension ran in a real Chromium 141 (Playwright's arm64
   build) on 2026-11-10: found an HLS playlist with its Referer, the popup
   sent it over Native Messaging, and `reelgene run` downloaded it from a CDN

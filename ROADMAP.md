@@ -30,9 +30,18 @@ adverts and previews left out.
 
 Release candidates (`v0.1.0-rc.N`) are published as pre-releases to try;
 `v0.1.0` follows once these pass:
-- run the Windows executable on a real Windows machine (CI compiles and
-  tests it; nobody has run the window there);
-- look at the window on a real Linux desktop, Chinese titles included;
+- the extension's **Download** working in Chrome on Windows: one report
+  (2026-11-29) of "Error when communicating with the native messaging
+  host"; the host now logs what it does and the release workflow starts
+  the shipped exe as Chrome does, so the next report says why;
+- the tray and a desktop's display scaling on a real Linux desktop;
+- (done since 2026-11-14: the Windows executable used on a real Windows
+  machine, rc.12 to rc.20: the window, settings, downloads, ffmpeg
+  imported, the extension set up.)
+- (done 2026-12-05: the window on a real X server, a virtual one with
+  software OpenGL: it starts, draws the Traditional Chinese interface and
+  Chinese titles, and shows a finished and a waiting video. No tray there:
+  nothing on that display hosts one.)
 - (done 2026-10-22/24: a real yt-dlp, fetched and checked, read a 1080p
   video in HLS with separate sound; a fetched ffmpeg 9.0 joined picture and
   sound into one MP4.)
