@@ -687,7 +687,7 @@ fn pick_ui(t: &super::text::Text, pick: &mut Pick, ui: &mut egui::Ui, actions: &
             )
             .clicked()
             {
-                actions.extend(jobs.into_iter().map(Action::Add));
+                actions.extend(jobs.into_iter().map(|job| Action::Add(Box::new(job))));
             }
         });
         if widgets::button(ui, Kind::Secondary, None, t.cancel).clicked() {

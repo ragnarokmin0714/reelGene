@@ -610,12 +610,44 @@ impl Worker<'_> {
         let target = paths::output_path(&self.job.out_dir, &rel, ext).ok_or_else(|| {
             Error::Invalid("the naming template produced an unusable path".into())
         })?;
-        let target = mux::unique_path(&target);
         if let Some(dir) = target.parent() {
             tokio::fs::create_dir_all(dir)
                 .await
                 .map_err(|e| Error::io(dir, e))?;
         }
+        if self.job.replace_existing && !target.is_dir() {
+            // A rename replaces the file in one step, on Windows too, so
+            // the old one stays whole until the new one takes its place.
+            let existed = target.exists();
+            match tokio::fs::rename(file, &target).await {
+                Ok(()) => {
+                    if existed {
+                        log::info!("episode {}: replaced {}", self.ep.id.0, target.display());
+                    }
+                    mux::mark_of_the_web(&target, &self.job.source);
+                    return Ok(target);
+                }
+                Err(e) => {
+                    let beside = mux::unique_path(&target);
+                    log::warn!(
+                        "episode {}: cannot replace {}: {e}; saving as {}",
+                        self.ep.id.0,
+                        target.display(),
+                        beside.display()
+                    );
+                    tokio::fs::rename(file, &beside)
+                        .await
+                        .map_err(|e| Error::io(&beside, e))?;
+                    self.notice(Notice::NotReplaced {
+                        path: beside.clone(),
+                        reason: e.to_string(),
+                    });
+                    mux::mark_of_the_web(&beside, &self.job.source);
+                    return Ok(beside);
+                }
+            }
+        }
+        let target = mux::unique_path(&target);
         tokio::fs::rename(file, &target)
             .await
             .map_err(|e| Error::io(&target, e))?;

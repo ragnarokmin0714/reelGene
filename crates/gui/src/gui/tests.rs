@@ -547,9 +547,33 @@ fn the_file_name_is_shown_whole_and_can_be_typed_over() {
     settle(&mut h);
     assert_eq!(field_value(&h, EN.paste_episode_help), "03");
     assert_eq!(field_value(&h, EN.paste_file_help), "My Show-03");
-    // One that is there is said to be.
+    // One that is there is said to be, with what to do about it: keep
+    // both (unless changed), replace it, or take the next free number.
     retype(&mut h, EN.paste_episode_help, "2");
     let _ = h.get_by_label(&(EN.paste_episode_taken)("02"));
+    let replacing = |h: &mut Harness<'static, State>| {
+        let g = h.state_mut().gui();
+        match &g.dialog {
+            Some(super::Dialog::Paste(form)) => {
+                form.job(&g.settings, &g.desktop.places)
+                    .expect("ready to add")
+                    .replace_existing
+            }
+            _ => panic!("the window is open"),
+        }
+    };
+    let _ = h.get_by_label(&(EN.paste_taken_keep)("My Show-02 (2).ts"));
+    assert!(!replacing(&mut h), "keeping both unless asked");
+    h.get_by_label(&(EN.paste_taken_replace)("My Show-02.ts"))
+        .click();
+    settle(&mut h);
+    assert!(replacing(&mut h));
+    h.get_by_label(&(EN.paste_taken_next)("06")).click();
+    settle(&mut h);
+    assert_eq!(field_value(&h, EN.paste_episode_help), "06");
+    assert!(h.query_by_label(EN.paste_name_taken).is_none());
+    assert!(!replacing(&mut h), "a free name replaces nothing");
+    retype(&mut h, EN.paste_episode_help, "2");
 
     // A name of one's own stays as typed until set back.
     retype(&mut h, EN.paste_file_help, "Director's cut");
@@ -1781,6 +1805,41 @@ mod screens {
         shoot_then(name, size, theme, language, setup, |_| {});
     }
 
+    /// The playlist window as the series' fifth episode comes: three are in
+    /// the folder, one missing, the last added just before.
+    fn paste_window(g: &mut Gui) {
+        let mut text = String::from(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-KEY:METHOD=AES-128,\
+             URI=\"https://cdn.example.com/v/e8c81aa2/crypt.key?auth_key=1-r-0-aa\",\
+             IV=0x914cf888a31648d622b38cc70c188e06\n",
+        );
+        for i in 0..288 {
+            text.push_str(&format!(
+                "#EXTINF:5.000,\nhttps://cdn.example.com/v/e8c81aa2/e8c81aa2{i}.ts?auth_key=1-r-0-{i}\n"
+            ));
+        }
+        text.push_str("#EXT-X-ENDLIST\n");
+        let downloads = g.desktop.places.downloads.clone();
+        std::fs::create_dir_all(&downloads).unwrap();
+        for ep in ["01", "02", "04"] {
+            let name = format!("霸道總裁的契約新娘-{ep}.mp4");
+            std::fs::write(downloads.join(name), "x").unwrap();
+        }
+        let last = super::super::paste::Last {
+            title: "霸道總裁的契約新娘".into(),
+            episode: "4".into(),
+        };
+        let mut form = super::super::paste::PasteForm::new(g.t, Some(text), Some(&last));
+        form.check = super::super::paste::Check::Passed(reelgene_core::resolver::pasted::Checked {
+            pieces: 288,
+            secs: 1440.0,
+            encrypted: true,
+            height: None,
+            ends: true,
+        });
+        g.dialog = Some(super::super::Dialog::Paste(Box::new(form)));
+    }
+
     /// `then` acts on the window before the picture: scrolls, clicks.
     fn shoot_then(
         name: &str,
@@ -1890,42 +1949,23 @@ mod screens {
         });
         shoot_sized("narrow", [560.0, 460.0], Dark, "zh-TW", demo);
         for (name, theme, language) in [("paste", Dark, "zh-TW"), ("paste-light", Light, "en")] {
-            shoot_sized(name, [900.0, 640.0], theme, language, |g| {
-                let mut text = String::from(
-                    "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-KEY:METHOD=AES-128,\
-                     URI=\"https://cdn.example.com/v/e8c81aa2/crypt.key?auth_key=1-r-0-aa\",\
-                     IV=0x914cf888a31648d622b38cc70c188e06\n",
-                );
-                for i in 0..288 {
-                    text.push_str(&format!(
-                        "#EXTINF:5.000,\nhttps://cdn.example.com/v/e8c81aa2/e8c81aa2{i}.ts?auth_key=1-r-0-{i}\n"
-                    ));
-                }
-                text.push_str("#EXT-X-ENDLIST\n");
-                // The series' fifth episode: three are in the folder, one
-                // missing, the last added just before.
-                let downloads = g.desktop.places.downloads.clone();
-                std::fs::create_dir_all(&downloads).unwrap();
-                for ep in ["01", "02", "04"] {
-                    let name = format!("霸道總裁的契約新娘-{ep}.mp4");
-                    std::fs::write(downloads.join(name), "x").unwrap();
-                }
-                let last = super::super::paste::Last {
-                    title: "霸道總裁的契約新娘".into(),
-                    episode: "4".into(),
-                };
-                let mut form = super::super::paste::PasteForm::new(g.t, Some(text), Some(&last));
-                form.check =
-                    super::super::paste::Check::Passed(reelgene_core::resolver::pasted::Checked {
-                        pieces: 288,
-                        secs: 1440.0,
-                        encrypted: true,
-                        height: None,
-                        ends: true,
-                    });
-                g.dialog = Some(super::super::Dialog::Paste(Box::new(form)));
-            });
+            shoot_sized(name, [900.0, 640.0], theme, language, paste_window);
         }
+        // An episode that is there already, and what to do about it.
+        let t = super::super::text::pick(Some("zh-TW"));
+        shoot_then(
+            "paste-taken",
+            [900.0, 720.0],
+            Dark,
+            "zh-TW",
+            paste_window,
+            move |h| {
+                super::retype(h, t.paste_episode_help, "2");
+                h.get_by_label(&(t.paste_taken_replace)("霸道總裁的契約新娘-02.ts"))
+                    .click();
+                super::settle(h);
+            },
+        );
         shoot_sized("pick", [900.0, 700.0], Dark, "zh-TW", |g| {
             use reelgene_core::resolver::{Discovered, EpisodeRef};
             let found = Discovered {

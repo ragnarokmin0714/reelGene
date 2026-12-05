@@ -175,6 +175,7 @@ impl Harness {
             out_dir: self.out(),
             template: DEFAULT_TEMPLATE.into(),
             quality: Quality::Best,
+            replace_existing: false,
         };
         let id = self.engine.add(job).await.unwrap();
         let jobs = self.engine.snapshot().await.unwrap();
@@ -1767,6 +1768,7 @@ async fn a_finished_file_is_renamed_in_its_folder_never_over_another() {
         out_dir: h.out(),
         template: "{title}".into(),
         quality: Quality::Best,
+        replace_existing: false,
     };
     let id = h.engine.add(job).await.unwrap();
     let ep = h.engine.snapshot().await.unwrap()[0].episodes[0].id;
@@ -1818,4 +1820,47 @@ async fn a_finished_file_is_renamed_in_its_folder_never_over_another() {
             output: cased.clone()
         }
     );
+}
+
+/// A file under the name a job gets is kept, the new one beside it, unless
+/// the user chose to replace it.
+#[tokio::test]
+async fn a_taken_name_keeps_both_unless_replacing_was_chosen() {
+    let cdn = FakeCdn::start().await;
+    put_episode(&cdn, 2, 0);
+    let mut h = harness("replace").await;
+    let url = cdn.url("/index.m3u8");
+    let out = h.out();
+    let single = |replace_existing| NewJob {
+        note: Default::default(),
+        title: "abc".into(),
+        source: url.clone(),
+        resolver: "direct".into(),
+        spec: json!({ "url": url.as_str(), "kind": "hls" }),
+        episodes: vec![EpisodeRef {
+            index: 1,
+            title: "abc".into(),
+            hint: json!({}),
+        }],
+        episode_count: 1,
+        out_dir: out.clone(),
+        template: "{title}".into(),
+        quality: Quality::Best,
+        replace_existing,
+    };
+    std::fs::create_dir_all(h.out()).unwrap();
+    std::fs::write(h.out().join("abc.ts"), "old").unwrap();
+
+    h.engine.add(single(false)).await.unwrap();
+    let ep = h.engine.snapshot().await.unwrap()[0].episodes[0].id;
+    let beside = h.done(ep).await;
+    assert_eq!(beside, h.out().join("abc (2).ts"));
+    assert_eq!(std::fs::read(h.out().join("abc.ts")).unwrap(), b"old");
+
+    h.engine.add(single(true)).await.unwrap();
+    let ep = h.engine.snapshot().await.unwrap()[1].episodes[0].id;
+    let replaced = h.done(ep).await;
+    assert_eq!(replaced, h.out().join("abc.ts"));
+    assert_eq!(std::fs::read(&replaced).unwrap(), expected(2, 0));
+    assert!(!h.out().join("abc (3).ts").exists());
 }

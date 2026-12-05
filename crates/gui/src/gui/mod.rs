@@ -163,7 +163,7 @@ pub(crate) enum Action {
     Reveal(PathBuf),
     Open(Dialog),
     Close,
-    Add(NewJob),
+    Add(Box<NewJob>),
     /// Open a page no video was found on in the browser, and wait for it.
     OpenInBrowser(usize),
     DismissPage(usize),
@@ -625,7 +625,7 @@ impl Gui {
                 self.next_pick();
             }
             Action::Add(job) => {
-                self.desktop.add(job);
+                self.desktop.add(*job);
                 self.act(Action::Close);
             }
             Action::OpenRename(ep, output) => {
@@ -643,7 +643,7 @@ impl Gui {
             }
             Action::AddPasted(job, last) => {
                 self.last_paste = Some(last);
-                self.act(Action::Add(*job));
+                self.act(Action::Add(job));
             }
             Action::PasteCount(from_folder) => {
                 let mut new = self.settings.clone();

@@ -295,8 +295,13 @@ a click away; **After the last one added** counts on from the video added
 before, until reelgene closes. An episode that is there already is said to
 be. **File name** shows the whole name the file gets; type over it for a
 name of your own, which then stays as typed until **Default** puts the
-title-and-episode one back. A name that is taken is never written over: the
-new file gets ` (2)`. **Add to the queue** then downloads it as one
+title-and-episode one back. When the name is taken, by a file there or a
+video in the queue, the window asks what to do, each time, never
+remembering it: **Keep both** (the default) saves the new one as
+`Name (2)`, **Replace** puts it in place of the old file once it has
+finished downloading (if the old one is open somewhere and cannot be
+replaced, the new one is kept as `Name (2)` and you are told), and a taken
+episode also offers the next free one. **Add to the queue** then downloads it as one
 video, ahead of anything waiting in the queue and, if every place is taken,
 in one more beside them, so that its links do not lapse while it waits. A
 web page can be given for servers that check the Referer.

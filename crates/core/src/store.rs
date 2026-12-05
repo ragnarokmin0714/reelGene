@@ -93,6 +93,8 @@ pub struct JobRecord {
     /// Episodes in the whole series, selected or not: `{index}` pads to its
     /// width, so episode 7 is `07` whether or not 1–6 were downloaded too.
     pub episode_count: usize,
+    /// See [`NewJob::replace_existing`].
+    pub replace_existing: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -128,6 +130,10 @@ pub struct NewJob {
     pub out_dir: PathBuf,
     pub template: String,
     pub quality: Quality,
+    /// A file already under the name it gets is replaced; otherwise the new
+    /// one is saved beside it as `name (2)`. The user's choice, never a
+    /// default.
+    pub replace_existing: bool,
 }
 
 impl NewJob {
@@ -192,6 +198,9 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE job ADD COLUMN height INTEGER;
     ALTER TABLE job ADD COLUMN size   INTEGER;
+"#,
+    r#"
+    ALTER TABLE job ADD COLUMN replace_existing INTEGER NOT NULL DEFAULT 0;
 "#,
 ];
 
@@ -265,8 +274,8 @@ impl Store {
             let tx = conn.transaction()?;
             tx.execute(
                 "INSERT INTO job (title, source, resolver, spec, out_dir, template, quality, episodes,
-                                  height, size)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                                  height, size, replace_existing)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     job.title,
                     job.source.as_str(),
@@ -278,6 +287,7 @@ impl Store {
                     job.episode_count.max(job.episodes.len()) as i64,
                     job.note.height,
                     job.note.size.and_then(|s| i64::try_from(s).ok()),
+                    job.replace_existing,
                 ],
             )?;
             let id = tx.last_insert_rowid();
@@ -525,7 +535,7 @@ fn load_job(conn: &Connection, id: i64) -> Result<Option<JobRecord>> {
     let row = conn
         .query_row(
             "SELECT id, title, source, resolver, spec, out_dir, template, quality, episodes,
-                    height, size
+                    height, size, replace_existing
              FROM job WHERE id = ?1",
             params![id],
             |r| {
@@ -545,11 +555,13 @@ fn load_job(conn: &Connection, id: i64) -> Result<Option<JobRecord>> {
                             .get::<_, Option<i64>>(10)?
                             .and_then(|s| u64::try_from(s).ok()),
                     },
+                    r.get::<_, bool>(11)?,
                 ))
             },
         )
         .optional()?;
-    let Some((id, title, source, resolver, spec, out_dir, template, quality, count, note)) = row
+    let Some((id, title, source, resolver, spec, out_dir, template, quality, count, note, replace)) =
+        row
     else {
         return Ok(None);
     };
@@ -566,6 +578,7 @@ fn load_job(conn: &Connection, id: i64) -> Result<Option<JobRecord>> {
         template,
         quality: quality.parse().unwrap_or_default(),
         episode_count: usize::try_from(count).unwrap_or(0),
+        replace_existing: replace,
     }))
 }
 
@@ -637,6 +650,7 @@ mod tests {
             ("old", QualityNote::default()),
             "kept, with nothing to tell"
         );
+        assert!(!jobs[0].0.replace_existing, "an old job never replaces");
         assert_eq!(notes[1].1.height, Some(1080));
         assert_eq!(notes[1].1.size, Some(63_000_000));
         std::fs::remove_dir_all(&dir).ok();
@@ -660,19 +674,24 @@ mod tests {
             out_dir: PathBuf::from("/downloads"),
             template: crate::paths::DEFAULT_TEMPLATE.into(),
             quality: Quality::Height(720),
+            replace_existing: false,
         }
     }
 
     #[tokio::test]
     async fn a_job_and_its_recipe_survive_a_reload() {
         let store = Store::open_in_memory().unwrap();
+        let mut replacing = new_job(1);
+        replacing.replace_existing = true;
         let (job, eps) = store.add_job(new_job(3)).await.unwrap();
+        store.add_job(replacing).await.unwrap();
         assert_eq!(eps.len(), 3);
         assert_eq!(eps[1].hint, json!({ "ep": 2 }));
         assert!(eps.iter().all(|e| e.state == EpisodeState::Queued));
 
         let all = store.load().await.unwrap();
-        assert_eq!(all.len(), 1);
+        assert_eq!(all.len(), 2);
+        assert!(!all[0].0.replace_existing && all[1].0.replace_existing);
         let (loaded, loaded_eps) = &all[0];
         assert_eq!(loaded.id, job.id);
         assert_eq!(loaded.spec, json!({ "url": "https://cdn.example/a.m3u8" }));

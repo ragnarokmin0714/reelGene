@@ -295,8 +295,14 @@ single-video naming filled in with `title-<digits>`, compared without case,
 as Windows does, so a gap never brings a number back), with the missing ones
 offered; `previous` is one past the last added (`paste::Last`, kept for the
 session). The file name is shown whole and can be typed over; a name of
-one's own stays until Default, and a taken episode or name is said (the
-engine's `unique_path` adds ` (2)` anyway). `Resolver::links_expire` (only
+one's own stays until Default, and a taken episode or name is said. A
+taken name asks, each time (Roger, 2026-12-05; `PasteForm::replace` is
+never saved): keep both (default, the engine's `unique_path` adds ` (2)`)
+or replace, which sets `NewJob::replace_existing` (store column
+`replace_existing`, migration 3; older jobs are false). The worker's
+`finish` then renames over the target; if that fails (a file held open on
+Windows) it saves beside it and sends `Notice::NotReplaced`, so nothing is
+lost. A taken episode also offers `Found::next`. `Resolver::links_expire` (only
 `pasted`) makes the scheduler start such jobs before the rest of the queue
 and, when every place
 is taken, in one place over `max`: a signature can lapse while a long

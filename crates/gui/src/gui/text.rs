@@ -74,7 +74,10 @@ pub struct Text {
     pub paste_file_default_help: &'static str,
     pub paste_file_own: &'static str,
     pub paste_episode_taken: fn(&str) -> String,
-    pub paste_name_taken: fn(&str) -> String,
+    pub paste_name_taken: &'static str,
+    pub paste_taken_keep: fn(&str) -> String,
+    pub paste_taken_replace: fn(&str) -> String,
+    pub paste_taken_next: fn(&str) -> String,
     pub paste_referer: &'static str,
     pub paste_referer_help: &'static str,
     pub paste_referer_bad: &'static str,
@@ -113,6 +116,7 @@ pub struct Text {
     pub kept_ts: &'static str,
     pub audio_separate: &'static str,
     pub short_duration: fn(f64, f64) -> String,
+    pub not_replaced: fn(&str) -> String,
     pub left: fn(&str) -> String,
 
     pub counts: fn(usize, usize, usize, usize) -> String,
@@ -373,9 +377,10 @@ pub static EN: Text = Text {
     paste_file_default_help: "Back to the name made of title and episode",
     paste_file_own: "Your own name: it no longer follows the title and the episode.",
     paste_episode_taken: |episode| format!("Episode {episode} of this title is here already."),
-    paste_name_taken: |name| {
-        format!("A file or a queued video has this name already: this one will be saved as {name}.")
-    },
+    paste_name_taken: "A file or a queued video has this name already.",
+    paste_taken_keep: |name| format!("Keep both: save this one as {name}"),
+    paste_taken_replace: |name| format!("Replace {name} once this one is done"),
+    paste_taken_next: |episode| format!("Use episode {episode} instead"),
     paste_referer: "Web page (optional)",
     paste_referer_help: "The page the video plays on: some servers check it (Referer)",
     paste_referer_bad: "Not a web address: it starts with http:// or https://.",
@@ -423,6 +428,9 @@ pub static EN: Text = Text {
     audio_separate: "Sound saved as a separate file: get ffmpeg (Settings → Tools) to have it joined",
     short_duration: |expected, actual| {
         format!("Plays {actual:.0}s, though the playlist says {expected:.0}s: part may be missing")
+    },
+    not_replaced: |name| {
+        format!("The old file was in use and could not be replaced: saved as {name}")
     },
     left: |t| format!("{t} left"),
     counts: |d, q, ok, f| {
@@ -740,7 +748,10 @@ pub static ZH_TW: Text = Text {
     paste_file_default_help: "改回由片名和集數組成的檔名",
     paste_file_own: "自訂檔名：不再跟著片名和集數變動。",
     paste_episode_taken: |episode| format!("這個片名的第 {episode} 集已經有了。"),
-    paste_name_taken: |name| format!("已經有同名的檔案或佇列中的影片，這個會存成「{name}」。"),
+    paste_name_taken: "已經有同名的檔案或佇列中的影片。",
+    paste_taken_keep: |name| format!("兩個都留：這個存成「{name}」"),
+    paste_taken_replace: |name| format!("覆蓋：下載完成後取代「{name}」"),
+    paste_taken_next: |episode| format!("改用第 {episode} 集"),
     paste_referer: "網頁網址（選填）",
     paste_referer_help: "影片所在的網頁：有些伺服器會檢查（Referer）",
     paste_referer_bad: "不是網址：要以 http:// 或 https:// 開頭。",
@@ -789,6 +800,7 @@ pub static ZH_TW: Text = Text {
     short_duration: |expected, actual| {
         format!("實際只有 {actual:.0} 秒，清單寫 {expected:.0} 秒：可能缺了一段")
     },
+    not_replaced: |name| format!("舊檔正在使用中，沒辦法覆蓋：改存成「{name}」"),
     left: |t| format!("剩 {t}"),
     counts: |d, q, ok, f| {
         let mut s = format!("下載中 {d} · 排隊 {q} · 完成 {ok}");
@@ -1058,6 +1070,9 @@ impl Text {
             Notice::KeptTs { .. } => self.kept_ts.into(),
             Notice::AudioSeparate { .. } => self.audio_separate.into(),
             Notice::ShortDuration { expected, actual } => (self.short_duration)(*expected, *actual),
+            Notice::NotReplaced { path, .. } => {
+                (self.not_replaced)(&path.file_name().unwrap_or_default().to_string_lossy())
+            }
         }
     }
 }

@@ -147,6 +147,7 @@ impl Discovery {
             out_dir,
             template: template.to_owned(),
             quality: Default::default(),
+            replace_existing: false,
         }
     }
 
@@ -258,6 +259,9 @@ pub enum Notice {
     AudioSeparate { path: PathBuf, reason: String },
     /// The saved file plays much shorter than the playlist says, in seconds.
     ShortDuration { expected: f64, actual: f64 },
+    /// It was to replace the file under its name, which could not be (open
+    /// in a player, read-only): saved beside it instead, as `path`.
+    NotReplaced { path: PathBuf, reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]

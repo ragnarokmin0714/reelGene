@@ -749,6 +749,10 @@ fn describe(notice: &Notice) -> String {
         Notice::ShortDuration { expected, actual } => format!(
             "plays {actual:.0}s though the playlist says {expected:.0}s; part may be missing"
         ),
+        Notice::NotReplaced { path, reason } => format!(
+            "the old file could not be replaced ({reason}); saved as {}",
+            path.display()
+        ),
     }
 }
 
