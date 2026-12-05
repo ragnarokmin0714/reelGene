@@ -1,6 +1,7 @@
 //! The log file: what happened, for when something went wrong.
 //!
-//! One file a day in `<data>/logs/`, kept for two weeks. Everything written is
+//! One file a day in `<data>/logs/`, kept for two weeks and at most
+//! `DAY_CAP` each. Everything written is
 //! safe to share: the core only ever logs redacted URLs, the queue's events
 //! carry redacted sources and already-redacted errors, and nothing from the
 //! clipboard is logged at all.
@@ -16,12 +17,23 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::broadcast::error::RecvError;
 
 const KEEP: Duration = Duration::from_secs(14 * 24 * 3600);
+/// A day's file stops growing here, so a loop that logs every turn cannot
+/// fill the disk: a busy day of downloads writes some tens of KiB.
+const DAY_CAP: u64 = 10 * 1024 * 1024;
 const QUEUE: &str = "reelgene::queue";
 
 struct FileLog {
     dir: PathBuf,
+    cap: u64,
     /// Today's file, reopened when the date changes.
-    open: Mutex<Option<(String, File)>>,
+    open: Mutex<Option<Today>>,
+}
+
+struct Today {
+    day: String,
+    file: File,
+    /// Its size, as far as this process knows: native hosts append too.
+    written: u64,
 }
 
 impl Log for FileLog {
@@ -49,28 +61,50 @@ impl Log for FileLog {
             record.args()
         );
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        if open.as_ref().is_none_or(|(d, _)| *d != day) {
+        if open.as_ref().is_none_or(|t| t.day != day) {
+            // A window left open for weeks starts new days without starting
+            // again, and `init` prunes only at start.
+            prune(&self.dir, SystemTime::now());
             let path = self.dir.join(format!("reelgene-{day}.log"));
             *open = OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
                 .ok()
-                .map(|f| (day, f));
+                .map(|file| Today {
+                    written: file.metadata().map_or(0, |m| m.len()),
+                    day,
+                    file,
+                });
         }
-        if let Some((_, f)) = open.as_mut() {
-            let _ = f.write_all(line.as_bytes());
+        let Some(today) = open.as_mut() else {
+            return;
+        };
+        if today.written >= self.cap {
+            return;
         }
+        let line = if today.written + line.len() as u64 > self.cap {
+            today.written = self.cap;
+            format!(
+                "{} WARN  reelgene::log: today's log is full ({} MiB): nothing more is written until tomorrow\n",
+                now.strftime("%Y-%m-%d %H:%M:%S"),
+                self.cap / (1024 * 1024)
+            )
+        } else {
+            today.written += line.len() as u64;
+            line
+        };
+        let _ = today.file.write_all(line.as_bytes());
     }
 
     fn flush(&self) {
-        if let Some((_, f)) = self
+        if let Some(today) = self
             .open
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_mut()
         {
-            let _ = f.flush();
+            let _ = today.file.flush();
         }
     }
 }
@@ -86,6 +120,7 @@ pub fn init(data_dir: &Path) {
     prune(&dir, SystemTime::now());
     let logger = FileLog {
         dir,
+        cap: DAY_CAP,
         open: Mutex::new(None),
     };
     if log::set_boxed_logger(Box::new(logger)).is_ok() {
@@ -262,6 +297,51 @@ mod tests {
         std::fs::write(dir.join("other.txt"), "x\n").unwrap();
         assert_eq!(recent(&dir, 3), ["b", "c", "d"]);
         assert_eq!(recent(&dir, 10), ["a", "b", "c", "d"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn write(logger: &FileLog, text: &str) {
+        logger.log(
+            &Record::builder()
+                .args(format_args!("{text}"))
+                .level(Level::Info)
+                .target("reelgene::test")
+                .build(),
+        );
+    }
+
+    #[test]
+    fn a_day_stops_at_its_cap_and_a_new_day_prunes() {
+        let dir = scratch("cap");
+        let old = dir.join("reelgene-2026-01-01.log");
+        std::fs::write(&old, "old\n").unwrap();
+        File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(SystemTime::now() - KEEP - Duration::from_secs(3600))
+            .unwrap();
+        let logger = FileLog {
+            dir: dir.clone(),
+            cap: 300,
+            open: Mutex::new(None),
+        };
+        // The first line opens today's file, which prunes as a new day does.
+        write(&logger, "first");
+        assert!(!old.exists(), "older than two weeks");
+        for n in 0..20 {
+            write(&logger, &format!("line {n} of a loop that logs every turn"));
+        }
+        logger.flush();
+        let files = log_files(&dir);
+        assert_eq!(files.len(), 1, "{files:?}");
+        let text = std::fs::read_to_string(&files[0]).unwrap();
+        assert!(text.len() <= 300 + 200, "{} bytes", text.len());
+        assert_eq!(text.matches("today's log is full").count(), 1, "{text}");
+        assert!(
+            text.contains("first") && !text.contains("line 19"),
+            "{text}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

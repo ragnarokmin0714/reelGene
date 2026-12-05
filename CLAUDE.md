@@ -427,7 +427,9 @@ come, the joined copy and, with ffmpeg, the MP4, plus 256 MiB of headroom.
 `EngineConfig::free_space` is a function so tests can fill the disk.
 
 **Logging.** `log` facade; the program writes one file a day to
-`<data>/logs/`, kept 14 days: `reelgene*` targets at info, everything else
+`<data>/logs/`, kept 14 days (pruned at start and at each new day, as a
+window may stay open for weeks), each stopping at `DAY_CAP` (10 MiB) with
+one line saying so: `reelgene*` targets at info, everything else
 only at warn. The core logs what events do not show (retries, host backoff,
 re-resolves, restarts, refused pages); `logging::follow` writes the queue's
 events. Lines carry only redacted URLs and never clipboard content. The

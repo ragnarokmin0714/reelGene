@@ -433,7 +433,9 @@ and the sites, never the values.
 
 `REELGENE_HOME` puts everything in one folder instead. `settings.json` is
 written on first run with every option spelled out. A log file a day goes in
-`logs/` next to the queue and is kept for two weeks.
+`logs/` next to the queue and is kept for two weeks; a day's file stops at
+10 MiB (a busy day writes some tens of KiB), so the logs never take more
+than about 140 MiB.
 
 When something goes wrong, **Settings → Export a problem report** (or
 `reelgene report`) writes one text file with the settings, the queue, which
