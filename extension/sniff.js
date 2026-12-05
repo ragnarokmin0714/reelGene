@@ -182,3 +182,15 @@ export function offerMessage(token, title, links) {
     })),
   };
 }
+
+// reelgene's version as the manifest spells it (`browser::extension_version`):
+// a release candidate's number fourth, any other suffix dropped. The popup
+// compares it with its own, to tell an extension left unreloaded after
+// reelgene was updated.
+export function extensionVersion(program) {
+  const dash = program.indexOf("-");
+  if (dash < 0) return program;
+  const core = program.slice(0, dash);
+  const rc = program.slice(dash + 1).split(".").pop();
+  return /^\d+$/.test(rc) && Number(rc) <= 65535 ? `${core}.${Number(rc)}` : core;
+}

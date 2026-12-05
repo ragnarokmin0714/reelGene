@@ -3,7 +3,7 @@
 // playlists, so the video comes first and adverts, previews and other
 // versions of it are set apart (`arrange`).
 
-import { arrange, awaitedToken, clock, HOST } from "./sniff.js";
+import { arrange, awaitedToken, clock, extensionVersion, HOST } from "./sniff.js";
 
 // Firefox's `browser` returns promises everywhere; Chrome's `chrome` does in
 // Manifest V3.
@@ -38,6 +38,12 @@ function showStatus(hello) {
   if (hello.ok) {
     status.className = hello.running ? "status on" : "status";
     status.textContent = t(hello.running ? "open" : "closed");
+    // reelgene rewrites these files when it is updated, but the browser
+    // keeps running the ones it loaded until the extension is reloaded.
+    if (hello.version && extensionVersion(hello.version) !== api.runtime.getManifest().version) {
+      help.textContent = t("reloadNote", hello.version);
+      help.hidden = false;
+    }
     return;
   }
   status.className = "status off";

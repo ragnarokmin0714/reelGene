@@ -5,6 +5,7 @@ import {
   awaitedToken,
   classify,
   clock,
+  extensionVersion,
   keyOf,
   MAX_OFFER_LINKS,
   MAX_PER_TAB,
@@ -128,4 +129,17 @@ test("an offer holds the newest links, with no more than where they came from", 
   assert.equal(message.links.length, MAX_OFFER_LINKS);
   assert.equal(message.links.at(-1).url, links.at(-1).url, "the newest kept");
   assert.deepEqual(Object.keys(message.links[0]).sort(), ["origin", "referer", "url"]);
+});
+
+test("the extension's version is reelgene's, in numbers", () => {
+  // The same cases as `browser::extension_version`.
+  for (const [program, extension] of [
+    ["0.1.0", "0.1.0"],
+    ["0.1.0-rc.22", "0.1.0.22"],
+    ["0.2.0-rc.07", "0.2.0.7"],
+    ["0.1.0-dev", "0.1.0"],
+    ["0.1.0-rc.70000", "0.1.0"],
+  ]) {
+    assert.equal(extensionVersion(program), extension, program);
+  }
 });

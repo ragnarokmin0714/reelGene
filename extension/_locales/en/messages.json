@@ -11,6 +11,7 @@
   "empty": { "message": "No video found on this page yet. Start playing it, then look again." },
   "open": { "message": "reelgene is open" },
   "closed": { "message": "reelgene is closed" },
+  "reloadNote": { "message": "reelgene is now $VERSION$: reload this extension on the browser's Extensions page to use its new version.", "placeholders": { "version": { "content": "$1" } } },
   "notSetUp": { "message": "Not set up" },
   "hostError": { "message": "reelgene did not answer" },
   "noReply": { "message": "reelgene gave no reply." },

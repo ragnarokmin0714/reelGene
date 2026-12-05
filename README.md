@@ -243,9 +243,11 @@ Setting it up, once:
    `firefox` folder. Firefox forgets such an add-on when it closes, so this
    is done again after each restart until a signed version is published.
 
-The extension comes with reelgene and is updated with it: after updating
-reelgene, press the reload button on the extension's card in the browser's
-Extensions page (Firefox: load it again). A portable copy that moves to
+The extension comes with reelgene and is updated with it: reelgene rewrites
+its folder when it starts, and the card in the browser's Extensions page
+shows the version loaded. The browser keeps running the files it loaded,
+so after updating reelgene press the reload button on that card (Firefox:
+load it again); until then the extension's popup says so. A portable copy that moves to
 another folder is found again the next time its window opens.
 **Remove** in Settings (or `reelgene browser remove`) undoes step 1; remove
 the extension in the browser yourself.

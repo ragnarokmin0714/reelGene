@@ -24,6 +24,7 @@
 
 use crate::handoff::{self, Given};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use url::Url;
@@ -84,14 +85,52 @@ const FILES: &[(&str, &[u8])] = &[
 
 /// Everything written into the extension's folder: path within it, bytes.
 /// Chrome's copy first, then Firefox's in `FIREFOX_DIR`.
-pub fn extension() -> impl Iterator<Item = (String, &'static [u8])> {
-    let chrome = std::iter::once(("manifest.json", MANIFEST))
-        .chain(FILES.iter().copied())
-        .map(|(path, bytes)| (path.to_owned(), bytes));
-    let firefox = std::iter::once(("manifest.json", FIREFOX_MANIFEST))
-        .chain(FILES.iter().copied())
-        .map(|(path, bytes)| (format!("{FIREFOX_DIR}/{path}"), bytes));
-    chrome.chain(firefox)
+pub fn extension() -> impl Iterator<Item = (String, Cow<'static, [u8]>)> {
+    let files = |dir: String| {
+        FILES
+            .iter()
+            .map(move |(path, bytes)| (format!("{dir}{path}"), Cow::Borrowed(*bytes)))
+    };
+    std::iter::once((
+        "manifest.json".to_owned(),
+        Cow::Owned(stamped(MANIFEST, Family::Chromium)),
+    ))
+    .chain(files(String::new()))
+    .chain(std::iter::once((
+        format!("{FIREFOX_DIR}/manifest.json"),
+        Cow::Owned(stamped(FIREFOX_MANIFEST, Family::Firefox)),
+    )))
+    .chain(files(format!("{FIREFOX_DIR}/")))
+}
+
+/// The version both manifests hold in the source, replaced when written.
+const VERSION_IN_SOURCE: &str = r#""version": "0.1.0","#;
+
+/// A manifest as written: this program's version in it, so the browser's
+/// Extensions page shows which one is loaded (Chrome shows `version_name`,
+/// which Firefox does not know), and the popup can tell an extension left
+/// unreloaded after an update (`extensionVersion` in `sniff.js`).
+fn stamped(manifest: &[u8], family: Family) -> Vec<u8> {
+    let text = std::str::from_utf8(manifest).expect("a UTF-8 manifest");
+    let mut version = format!(r#""version": "{}","#, extension_version(crate::VERSION));
+    if family == Family::Chromium {
+        version.push_str(&format!("\n  \"version_name\": \"{}\",", crate::VERSION));
+    }
+    text.replacen(VERSION_IN_SOURCE, &version, 1).into_bytes()
+}
+
+/// This program's version as a manifest may spell it, one to four numbers:
+/// a release candidate's number comes fourth (`0.1.0-rc.22` is
+/// `0.1.0.22`), any other suffix is dropped. `extensionVersion` in
+/// `extension/sniff.js` is its twin.
+pub fn extension_version(program: &str) -> String {
+    let Some((core, pre)) = program.split_once('-') else {
+        return program.to_owned();
+    };
+    match pre.rsplit('.').next().and_then(|n| n.parse::<u16>().ok()) {
+        Some(n) => format!("{core}.{n}"),
+        None => core.to_owned(),
+    }
 }
 
 /// Which kind of host manifest a browser reads.
@@ -222,15 +261,15 @@ pub fn write_extension(dir: &Path) -> io::Result<()> {
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        if std::fs::read(&to).ok().as_deref() != Some(bytes) {
-            std::fs::write(&to, bytes)?;
+        if std::fs::read(&to).ok().as_deref() != Some(&*bytes) {
+            std::fs::write(&to, &bytes)?;
         }
     }
     Ok(())
 }
 
 fn extension_current(dir: &Path) -> bool {
-    extension().all(|(path, bytes)| std::fs::read(dir.join(path)).ok().as_deref() == Some(bytes))
+    extension().all(|(path, bytes)| std::fs::read(dir.join(path)).ok().as_deref() == Some(&*bytes))
 }
 
 /// This program, as a browser should start it.
@@ -1122,6 +1161,24 @@ mod tests {
     }
 
     #[test]
+    fn the_extension_carries_the_program_version_as_numbers() {
+        for source in [MANIFEST, FIREFOX_MANIFEST] {
+            let text = std::str::from_utf8(source).unwrap();
+            assert_eq!(text.matches(VERSION_IN_SOURCE).count(), 1, "{text}");
+        }
+        // The same cases as `extensionVersion` in extension/test.
+        for (program, extension) in [
+            ("0.1.0", "0.1.0"),
+            ("0.1.0-rc.22", "0.1.0.22"),
+            ("0.2.0-rc.07", "0.2.0.7"),
+            ("0.1.0-dev", "0.1.0"),
+            ("0.1.0-rc.70000", "0.1.0"),
+        ] {
+            assert_eq!(extension_version(program), extension, "{program}");
+        }
+    }
+
+    #[test]
     fn browsers_are_given_a_path_cmd_can_start() {
         assert_eq!(
             plain(r"\\?\C:\Users\r\Downloads\reelgene\reelgene.exe").as_deref(),
@@ -1164,9 +1221,22 @@ mod tests {
         assert!(!extension_current(&dir));
         write_extension(&dir).unwrap();
         assert!(extension_current(&dir));
-        let manifest = |path: &str| std::fs::read(dir.join(path)).unwrap();
-        assert_eq!(manifest("manifest.json"), MANIFEST);
-        assert_eq!(manifest("firefox/manifest.json"), FIREFOX_MANIFEST);
+        let manifest = |path: &str| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(dir.join(path)).unwrap()).unwrap()
+        };
+        let (chrome, firefox) = (manifest("manifest.json"), manifest("firefox/manifest.json"));
+        let version = extension_version(crate::VERSION);
+        assert_eq!(chrome["version"], version.as_str());
+        assert_eq!(chrome["version_name"], crate::VERSION);
+        assert_eq!(
+            chrome["key"],
+            serde_json::from_slice::<serde_json::Value>(MANIFEST).unwrap()["key"]
+        );
+        assert_eq!(firefox["version"], version.as_str());
+        assert!(
+            firefox.get("version_name").is_none(),
+            "Firefox does not know it"
+        );
         assert!(dir.join("firefox/_locales/zh_TW/messages.json").is_file());
         std::fs::write(dir.join("popup.js"), "old").unwrap();
         assert!(!extension_current(&dir));

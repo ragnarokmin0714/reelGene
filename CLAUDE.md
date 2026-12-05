@@ -275,8 +275,14 @@ says whether a reelgene runs, `add` hands the links to it (`take`) or, with
 none running, queues them as `reelgene add` would. The extension's files
 are built into the program (`browser::extension()`, `include_bytes!`) and
 written to `<data>/browser-extension` by `install`, so the two are always
-one version; the user loads that folder unpacked once (Firefox: its
-`firefox/manifest.json`). Host manifests go to
+one version: the manifests are written with the program's version
+(`extension_version`: one to four numbers, an rc's number fourth, so
+`0.1.0-rc.22` is `0.1.0.22`; Chrome's also gets `version_name`, which it
+shows on the card and Firefox does not know), and the popup compares
+`hello`'s version through `extensionVersion` (`sniff.js`, the same cases
+tested on both sides) and asks for a reload when they differ, since a
+browser keeps running the files it loaded; the user loads that folder
+unpacked once (Firefox: its `firefox/manifest.json`). Host manifests go to
 `~/.config/<browser>/NativeMessagingHosts/` on Linux (only for browsers
 whose folder exists; Chromium really reads `<profile dir>/NativeMessagingHosts`,
 and the default profile is that folder) and on Windows to

@@ -11,6 +11,7 @@
   "empty": { "message": "這個網頁還沒找到影片。先播放影片，再打開看看。" },
   "open": { "message": "reelgene 已開啟" },
   "closed": { "message": "reelgene 未開啟" },
+  "reloadNote": { "message": "reelgene 已更新為 $VERSION$：到瀏覽器的「擴充功能」頁把這個外掛重新載入，才會換成新版。", "placeholders": { "version": { "content": "$1" } } },
   "notSetUp": { "message": "尚未設定" },
   "hostError": { "message": "reelgene 沒有回應" },
   "noReply": { "message": "reelgene 沒有回覆。" },
