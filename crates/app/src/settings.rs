@@ -88,7 +88,15 @@ pub struct Settings {
     pub ask_quality: bool,
     /// A system notification when a batch ends and the window is not in front.
     pub notify: bool,
+    /// How the playlist window counts the next episode: `folder`, on from
+    /// the newest of that title in the download folder and the queue, or
+    /// `previous`, on from the one added last in this session.
+    pub paste_episodes: String,
 }
+
+/// `Settings::paste_episodes` values.
+pub const EPISODES_FROM_FOLDER: &str = "folder";
+pub const EPISODES_FROM_PREVIOUS: &str = "previous";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -124,6 +132,7 @@ impl Default for Settings {
             close_to_tray: true,
             ask_quality: false,
             notify: true,
+            paste_episodes: EPISODES_FROM_FOLDER.to_owned(),
         }
     }
 }
@@ -204,8 +213,16 @@ impl Settings {
         if self.quiet_hours.is_some_and(|[a, b]| a > 23 || b > 23) {
             self.quiet_hours = None;
         }
+        if ![EPISODES_FROM_FOLDER, EPISODES_FROM_PREVIOUS].contains(&self.paste_episodes.as_str()) {
+            self.paste_episodes = d.paste_episodes;
+        }
         self.version = VERSION;
         self
+    }
+
+    /// Whether the playlist window counts episodes on from the folder's.
+    pub fn episodes_from_folder(&self) -> bool {
+        self.paste_episodes != EPISODES_FROM_PREVIOUS
     }
 
     pub fn quality(&self) -> Quality {

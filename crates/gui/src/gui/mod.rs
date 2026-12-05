@@ -173,6 +173,9 @@ pub(crate) enum Action {
     Rename,
     /// Added from the pasted playlist's window, which remembers its name.
     AddPasted(Box<NewJob>, paste::Last),
+    /// Count pasted videos' episodes on from the folder's newest, or from
+    /// the last one added.
+    PasteCount(bool),
     /// The settings, and whether ffmpeg and yt-dlp go along to a new tools
     /// folder.
     SaveSettings(Box<Settings>, bool),
@@ -641,6 +644,16 @@ impl Gui {
             Action::AddPasted(job, last) => {
                 self.last_paste = Some(last);
                 self.act(Action::Add(*job));
+            }
+            Action::PasteCount(from_folder) => {
+                let mut new = self.settings.clone();
+                new.paste_episodes = if from_folder {
+                    reelgene_app::settings::EPISODES_FROM_FOLDER
+                } else {
+                    reelgene_app::settings::EPISODES_FROM_PREVIOUS
+                }
+                .to_owned();
+                self.save_settings(new, false);
             }
             Action::SaveSettings(new, carry) => {
                 self.save_settings(*new, carry);

@@ -62,6 +62,19 @@ pub struct Text {
     pub paste_optional: &'static str,
     /// The file name it will be saved under.
     pub paste_saves_as: fn(&str) -> String,
+    pub paste_count_folder: &'static str,
+    pub paste_count_previous: &'static str,
+    pub paste_count_help: &'static str,
+    pub paste_found: fn(usize, &str) -> String,
+    pub paste_missing: &'static str,
+    pub paste_missing_help: &'static str,
+    pub paste_file_name: &'static str,
+    pub paste_file_help: &'static str,
+    pub paste_file_default: &'static str,
+    pub paste_file_default_help: &'static str,
+    pub paste_file_own: &'static str,
+    pub paste_episode_taken: fn(&str) -> String,
+    pub paste_name_taken: fn(&str) -> String,
     pub paste_referer: &'static str,
     pub paste_referer_help: &'static str,
     pub paste_referer_bad: &'static str,
@@ -339,9 +352,30 @@ pub static EN: Text = Text {
     rename_help: "It stays in its folder and keeps its extension.",
     renamed: |name| format!("Renamed: {name}"),
     paste_episode: "Episode",
-    paste_episode_help: "Optional: 3 names the file Title-03. The next playlist pasted starts with the same title and the next episode.",
+    paste_episode_help: "Optional: 3 names the file Title-03. Filled in with the next episode until you type one.",
     paste_optional: "optional",
     paste_saves_as: |name| format!("Saved as {name}"),
+    paste_count_folder: "After the folder's newest",
+    paste_count_previous: "After the last one added",
+    paste_count_help: "How the next episode is filled in. After the folder's newest: one more than the highest episode of this title in the download folder and the queue, so a missing episode never makes two files the same number. After the last one added: one more than the video added before from this window, until reelgene closes.",
+    paste_found: |count, latest| {
+        if count == 1 {
+            format!("1 episode of this title here, number {latest}.")
+        } else {
+            format!("{count} episodes of this title here, the newest {latest}.")
+        }
+    },
+    paste_missing: "Missing:",
+    paste_missing_help: "Use this episode",
+    paste_file_name: "File name",
+    paste_file_help: "The name it is saved under in the download folder. Type over it to choose your own.",
+    paste_file_default: "Default",
+    paste_file_default_help: "Back to the name made of title and episode",
+    paste_file_own: "Your own name: it no longer follows the title and the episode.",
+    paste_episode_taken: |episode| format!("Episode {episode} of this title is here already."),
+    paste_name_taken: |name| {
+        format!("A file or a queued video has this name already: this one will be saved as {name}.")
+    },
     paste_referer: "Web page (optional)",
     paste_referer_help: "The page the video plays on: some servers check it (Referer)",
     paste_referer_bad: "Not a web address: it starts with http:// or https://.",
@@ -685,9 +719,28 @@ pub static ZH_TW: Text = Text {
     rename_help: "檔案留在原本的資料夾，副檔名不變。",
     renamed: |name| format!("已改名：{name}"),
     paste_episode: "集數",
-    paste_episode_help: "選填：填 3 會存成「片名-03」。下一份貼上的清單會沿用同一個片名，集數自動加一。",
+    paste_episode_help: "選填：填 3 會存成「片名-03」。沒有自己填的話，會自動填入下一集。",
     paste_optional: "選填",
     paste_saves_as: |name| format!("存成 {name}"),
+    paste_count_folder: "接續資料夾最新集",
+    paste_count_previous: "接續上一個",
+    paste_count_help: "下一集怎麼自動填。接續資料夾最新集：找下載資料夾和佇列裡這個片名最大的集數，再加一，所以中間缺集也不會撞號。接續上一個：在這個視窗上一個加入的集數加一，reelgene 關掉後就重新算。",
+    paste_found: |count, latest| {
+        if count == 1 {
+            format!("這個片名已經有 1 集：第 {latest} 集。")
+        } else {
+            format!("這個片名已經有 {count} 集，最新到第 {latest} 集。")
+        }
+    },
+    paste_missing: "缺：",
+    paste_missing_help: "用這一集",
+    paste_file_name: "檔名",
+    paste_file_help: "存進下載資料夾時用的檔名。直接改就能自訂。",
+    paste_file_default: "恢復預設",
+    paste_file_default_help: "改回由片名和集數組成的檔名",
+    paste_file_own: "自訂檔名：不再跟著片名和集數變動。",
+    paste_episode_taken: |episode| format!("這個片名的第 {episode} 集已經有了。"),
+    paste_name_taken: |name| format!("已經有同名的檔案或佇列中的影片，這個會存成「{name}」。"),
     paste_referer: "網頁網址（選填）",
     paste_referer_help: "影片所在的網頁：有些伺服器會檢查（Referer）",
     paste_referer_bad: "不是網址：要以 http:// 或 https:// 開頭。",

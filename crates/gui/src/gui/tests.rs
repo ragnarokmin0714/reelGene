@@ -476,7 +476,7 @@ fn a_playlist_pasted_into_the_link_field_is_checked_and_downloaded() {
     );
     // Untitled, it is named after its folder.
     assert_eq!(field_value(&h, EN.paste_name), "");
-    let _ = h.get_by_label(&(EN.paste_saves_as)("abc.ts"));
+    assert_eq!(field_value(&h, EN.paste_file_help), "abc");
 
     // Checked unasked: its links expire.
     until(&mut h, "the check to pass", |h| {
@@ -485,7 +485,7 @@ fn a_playlist_pasted_into_the_link_field_is_checked_and_downloaded() {
     });
     retype(&mut h, EN.paste_name, "My Show");
     retype(&mut h, EN.paste_episode_help, "3");
-    let _ = h.get_by_label(&(EN.paste_saves_as)("My Show-03.ts"));
+    assert_eq!(field_value(&h, EN.paste_file_help), "My Show-03");
     h.get_by_label(EN.paste_add).click();
     settle(&mut h);
     assert!(
@@ -502,19 +502,85 @@ fn a_playlist_pasted_into_the_link_field_is_checked_and_downloaded() {
         [ts_piece(1), ts_piece(2)].concat()
     );
 
-    // The next one is most often the next episode.
+    // The next one is most often the next episode: after the newest of
+    // this title in the download folder.
     let input = h.get_by_role(egui::accesskit::Role::TextInput);
     input.focus();
     settle(&mut h);
     h.event(egui::Event::Paste(pasted_playlist()));
     settle(&mut h);
     assert_eq!(field_value(&h, EN.paste_name), "My Show");
-    assert_eq!(
-        field_value(&h, EN.paste_episode_help),
-        "4",
-        "as wide as typed"
-    );
-    let _ = h.get_by_label(&(EN.paste_saves_as)("My Show-04.ts"));
+    assert_eq!(field_value(&h, EN.paste_episode_help), "04");
+    assert_eq!(field_value(&h, EN.paste_file_help), "My Show-04");
+    let _ = h.get_by_label(&(EN.paste_found)(1, "03"));
+}
+
+#[test]
+fn the_file_name_is_shown_whole_and_can_be_typed_over() {
+    let env = env("paste-names");
+    let downloads = env.dir.join("downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    for name in [
+        "My Show-01.mp4",
+        "my show-02.ts",
+        "My Show-05.mp4",
+        "notes.txt",
+    ] {
+        std::fs::write(downloads.join(name), "x").unwrap();
+    }
+    let mut h = window(&env, english());
+    h.state_mut().gui().last_paste = Some(super::paste::Last {
+        title: "My Show".into(),
+        episode: "8".into(),
+    });
+    h.state_mut()
+        .gui()
+        .act(super::Action::OpenPasted(Some(pasted_playlist())));
+    settle(&mut h);
+    // On from the folder's newest, a missing episode or not.
+    assert_eq!(field_value(&h, EN.paste_episode_help), "06");
+    assert_eq!(field_value(&h, EN.paste_file_help), "My Show-06");
+    let _ = h.get_by_label(&(EN.paste_found)(3, "05"));
+    let _ = h.get_by_label(EN.paste_missing);
+    // A missing one is a click away.
+    h.get_by_label("03").click();
+    settle(&mut h);
+    assert_eq!(field_value(&h, EN.paste_episode_help), "03");
+    assert_eq!(field_value(&h, EN.paste_file_help), "My Show-03");
+    // One that is there is said to be.
+    retype(&mut h, EN.paste_episode_help, "2");
+    let _ = h.get_by_label(&(EN.paste_episode_taken)("02"));
+
+    // A name of one's own stays as typed until set back.
+    retype(&mut h, EN.paste_file_help, "Director's cut");
+    let _ = h.get_by_label(EN.paste_file_own);
+    retype(&mut h, EN.paste_episode_help, "7");
+    assert_eq!(field_value(&h, EN.paste_file_help), "Director's cut");
+    let job = match &h.state_mut().gui().dialog {
+        Some(super::Dialog::Paste(form)) => form.name(),
+        _ => panic!("the window is open"),
+    };
+    assert_eq!(job, "Director's cut");
+    h.get_by_label(EN.paste_file_default).click();
+    settle(&mut h);
+    assert_eq!(field_value(&h, EN.paste_file_help), "My Show-07");
+    assert!(h.query_by_label(EN.paste_file_own).is_none());
+
+    // On from the last one added instead, kept in the settings.
+    h.get_by_label(EN.paste_count_help).click();
+    settle(&mut h);
+    h.get_by_label(EN.paste_count_previous).click();
+    settle(&mut h);
+    assert!(!h.state_mut().gui().settings.episodes_from_folder());
+    h.get_by_label(EN.cancel).click();
+    settle(&mut h);
+    h.state_mut()
+        .gui()
+        .act(super::Action::OpenPasted(Some(pasted_playlist())));
+    settle(&mut h);
+    assert_eq!(field_value(&h, EN.paste_episode_help), "9");
+    let saved = reelgene_app::settings::Settings::load(&places(&env).settings_file());
+    assert!(!saved.0.episodes_from_folder(), "kept for next time");
 }
 
 #[test]
@@ -1836,10 +1902,17 @@ mod screens {
                     ));
                 }
                 text.push_str("#EXT-X-ENDLIST\n");
-                // The series' second episode, the first added just before.
+                // The series' fifth episode: three are in the folder, one
+                // missing, the last added just before.
+                let downloads = g.desktop.places.downloads.clone();
+                std::fs::create_dir_all(&downloads).unwrap();
+                for ep in ["01", "02", "04"] {
+                    let name = format!("霸道總裁的契約新娘-{ep}.mp4");
+                    std::fs::write(downloads.join(name), "x").unwrap();
+                }
                 let last = super::super::paste::Last {
                     title: "霸道總裁的契約新娘".into(),
-                    episode: "1".into(),
+                    episode: "4".into(),
                 };
                 let mut form = super::super::paste::PasteForm::new(g.t, Some(text), Some(&last));
                 form.check =

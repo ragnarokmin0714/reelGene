@@ -287,9 +287,18 @@ and checked by `mux::looks_like_media` (TS sync bytes at 0/188/376, ISO BMFF
 box types, ID3, two ADTS frames in a row) — and names the stage that failed.
 The window checks unasked as soon as a text is read (`Gui::check_when_ready`),
 and names the file `Title-03` from a title and an optional episode, the next
-window starting with the same title and the episode after (`paste::Last`,
-kept for the session). `Resolver::links_expire` (only `pasted`) makes the
-scheduler start such jobs before the rest of the queue and, when every place
+window starting with the same title. Its episode is filled in until one is
+typed (Roger, 2026-12-05), by `Settings::paste_episodes`: `folder` (default)
+is one past the highest of that title among the download folder's media
+files and the queue's unfinished single videos there (`paste::find`: the
+single-video naming filled in with `title-<digits>`, compared without case,
+as Windows does, so a gap never brings a number back), with the missing ones
+offered; `previous` is one past the last added (`paste::Last`, kept for the
+session). The file name is shown whole and can be typed over; a name of
+one's own stays until Default, and a taken episode or name is said (the
+engine's `unique_path` adds ` (2)` anyway). `Resolver::links_expire` (only
+`pasted`) makes the scheduler start such jobs before the rest of the queue
+and, when every place
 is taken, in one place over `max`: a signature can lapse while a long
 download holds the only place. The clipboard watcher reports a copied
 playlist as `Copied::Playlist`, one row, never its text or its pieces;

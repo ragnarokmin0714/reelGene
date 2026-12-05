@@ -9,9 +9,21 @@ use eframe::egui::{self, RichText};
 use reelgene_app::places::Places;
 use reelgene_app::settings::Settings;
 use reelgene_core::hls::Playlist;
+use reelgene_core::paths::{NameVars, render_template};
 use reelgene_core::resolver::pasted::{self, Checked, Failed};
 use reelgene_core::store::NewJob;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use url::Url;
+
+/// What a download can end as: the files that count as episodes there.
+const MEDIA: &[&str] = &[
+    "mp4", "m4v", "mkv", "webm", "mov", "ts", "m4a", "mp3", "flv", "avi",
+];
+/// Files read from a download folder at most: enough for any series.
+const MAX_LISTED: usize = 20_000;
+/// Missing episodes named at most.
+const MAX_MISSING: usize = 8;
 
 pub(crate) enum Check {
     Idle,
@@ -39,11 +51,68 @@ pub(crate) struct PasteForm {
     auto_title: String,
     /// Optional: `3` names the file `Title-03`.
     pub(crate) episode: String,
+    /// The episode was filled in here, not typed: it moves with the title.
+    episode_auto: bool,
+    /// The file's name as shown. Made of title and episode until typed
+    /// over (`own_name`); then it stays as typed until set back.
+    file_name: String,
+    own_name: bool,
     pub(crate) referer: String,
     pub(crate) check: Check,
     /// Bumped with every new text and every check, so that a late answer
     /// about an earlier one is dropped.
     pub(crate) run: u64,
+    /// The video added before from this window, to count on from.
+    last: Option<Last>,
+    /// The folder the video goes to and its media files' names, lowercased
+    /// and without extensions; read once per folder.
+    listed: Option<(PathBuf, Vec<String>)>,
+    /// The same of what the queue is still to save there.
+    queued: Vec<String>,
+    /// Bumped when either changes.
+    seen: u64,
+    /// The title's episodes already there, and the title, the counting and
+    /// the `seen` they were worked out for.
+    found: Found,
+    found_for: Option<(String, bool, u64)>,
+}
+
+/// One title's episodes in the folder and the queue: number and the width
+/// it is written in.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Found(BTreeMap<u32, usize>);
+
+impl Found {
+    /// The newest, as written: `05`.
+    fn latest(&self) -> Option<String> {
+        let (n, width) = self.0.last_key_value()?;
+        Some(format!("{n:0width$}"))
+    }
+
+    /// The one after the newest, as wide: `05` → `06`.
+    fn next(&self) -> Option<String> {
+        let (n, width) = self.0.last_key_value()?;
+        Some(format!("{:0width$}", n + 1))
+    }
+
+    /// Numbers below the newest that are not there: the first few.
+    fn missing(&self) -> Vec<u32> {
+        let Some((&newest, _)) = self.0.last_key_value() else {
+            return Vec::new();
+        };
+        (1..newest)
+            .filter(|n| !self.0.contains_key(n))
+            .take(MAX_MISSING)
+            .collect()
+    }
+
+    fn has(&self, episode: &str) -> bool {
+        number(episode.trim()).is_some_and(|n| self.0.contains_key(&n))
+    }
+
+    fn count(&self) -> usize {
+        self.0.len()
+    }
 }
 
 impl PasteForm {
@@ -56,9 +125,18 @@ impl PasteForm {
             title: last.map(|l| l.title.clone()).unwrap_or_default(),
             auto_title: String::new(),
             episode: last.map(|l| next_episode(&l.episode)).unwrap_or_default(),
+            episode_auto: true,
+            file_name: String::new(),
+            own_name: false,
             referer: String::new(),
             check: Check::Idle,
             run: 0,
+            last: last.cloned(),
+            listed: None,
+            queued: Vec::new(),
+            seen: 0,
+            found: Found::default(),
+            found_for: None,
         };
         if let Some(text) = text {
             form.set_text(t, text);
@@ -109,16 +187,82 @@ impl PasteForm {
         self.usable() && matches!(self.check, Check::Idle)
     }
 
-    /// `Title-03`, `Title`, or the folder's name.
-    pub(crate) fn name(&self) -> String {
-        let title = match self.title.trim() {
+    /// The title typed, or else the playlist folder's name.
+    fn title_or_auto(&self) -> &str {
+        match self.title.trim() {
             "" => self.auto_title.as_str(),
             typed => typed,
-        };
+        }
+    }
+
+    /// `Title-03`, `Title`, or the folder's name.
+    fn made_name(&self) -> String {
+        let title = self.title_or_auto();
         match episode_label(&self.episode) {
             Some(episode) => format!("{title}-{episode}"),
             None => title.to_owned(),
         }
+    }
+
+    /// The video's name: as typed in the file name, or else made of title
+    /// and episode.
+    pub(crate) fn name(&self) -> String {
+        match self.file_name.trim() {
+            typed if self.own_name && !typed.is_empty() => typed.to_owned(),
+            _ => self.made_name(),
+        }
+    }
+
+    /// Look again at what is there of the title, in the download folder
+    /// (read once per folder) and in the queue (`queued`: the names of the
+    /// single videos it is still to save there), and count the episode on
+    /// unless one was typed.
+    pub(crate) fn refresh(&mut self, settings: &Settings, places: &Places, queued: &[String]) {
+        let relative = relative(settings, &self.name());
+        let dir = super::desktop::download_dir(settings, places)
+            .join(relative.parent().unwrap_or(Path::new("")));
+        if self.listed.as_ref().is_none_or(|(d, _)| *d != dir) {
+            let stems = media_stems(&dir);
+            self.listed = Some((dir, stems));
+            self.seen += 1;
+        }
+        let queued: Vec<String> = queued
+            .iter()
+            .map(|name| stem_key(&self::relative(settings, name)))
+            .collect();
+        if queued != self.queued {
+            self.queued = queued;
+            self.seen += 1;
+        }
+        let key = (
+            self.title_or_auto().to_owned(),
+            settings.episodes_from_folder(),
+            self.seen,
+        );
+        if self.found_for.as_ref() == Some(&key) {
+            return;
+        }
+        let listed = self.listed.iter().flat_map(|(_, stems)| stems);
+        self.found = find(settings, &key.0, listed.chain(&self.queued));
+        if self.episode_auto {
+            self.episode = if key.1 {
+                self.found.next()
+            } else {
+                self.last.as_ref().map(|l| next_episode(&l.episode))
+            }
+            .unwrap_or_default();
+        }
+        self.found_for = Some(key);
+    }
+
+    /// Whether a file or a queued video there has this name already.
+    fn name_taken(&self, settings: &Settings) -> bool {
+        let key = stem_key(&relative(settings, &self.name()));
+        self.queued.contains(&key)
+            || self
+                .listed
+                .as_ref()
+                .is_some_and(|(_, stems)| stems.contains(&key))
     }
 
     /// What to start the next video's window with.
@@ -140,6 +284,89 @@ impl PasteForm {
         job.retitle(self.name());
         Some(job)
     }
+}
+
+/// Where a single video named `name` is saved, within the download folder
+/// and without its extension: the settings' single-video naming filled in.
+fn relative(settings: &Settings, name: &str) -> PathBuf {
+    render_template(
+        &settings.single_template,
+        &NameVars {
+            series: name,
+            title: name,
+            index: 1,
+            count: 1,
+        },
+    )
+}
+
+/// `path.ext`, a dot in the name or not (`Ep.1` → `Ep.1.mp4`).
+fn with_ext(path: PathBuf, ext: &str) -> PathBuf {
+    let mut path = path.into_os_string();
+    path.push(".");
+    path.push(ext);
+    path.into()
+}
+
+/// A file name compared as Windows does: without regard to case.
+fn stem_key(relative: &Path) -> String {
+    relative
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+/// The media files in `dir`: their names, lowercased, without extensions.
+fn media_stems(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .take(MAX_LISTED)
+        .filter_map(|e| {
+            let path = e.path();
+            let ext = path.extension()?.to_string_lossy().to_lowercase();
+            (MEDIA.contains(&ext.as_str()) && path.is_file())
+                .then(|| path.file_stem().map(|s| s.to_string_lossy().to_lowercase()))
+                .flatten()
+        })
+        .collect()
+}
+
+/// Which of `stems` (lowercased) are episodes of `title`: the naming filled
+/// in with `title-` and digits, as many as written.
+fn find<'a>(
+    settings: &Settings,
+    title: &str,
+    stems: impl IntoIterator<Item = &'a String>,
+) -> Found {
+    const MARK: &str = "4815162342";
+    let mut found = Found::default();
+    if title.trim().is_empty() {
+        return found;
+    }
+    let probe = stem_key(&relative(settings, &format!("{title}-{MARK}")));
+    let Some(at) = probe.find(MARK) else {
+        // Cut short to fit a path: there is no telling where digits go.
+        return found;
+    };
+    let (prefix, suffix) = (&probe[..at], &probe[at + MARK.len()..]);
+    for stem in stems {
+        let Some(digits) = stem
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(suffix))
+        else {
+            continue;
+        };
+        if digits.len() <= 6
+            && let Some(n) = number(digits)
+        {
+            let width = found.0.entry(n).or_insert(0);
+            *width = (*width).max(digits.len());
+        }
+    }
+    found
 }
 
 /// An episode as it goes in a name: a number with at least two digits, so
@@ -204,15 +431,19 @@ fn line(ui: &mut egui::Ui, icon: Option<Icon>, color: egui::Color32, text: &str)
 }
 
 /// `ext`: what the file will end in, `mp4` with ffmpeg and `ts` without.
+/// `queued`: the names of the single videos the queue is still to save.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ui(
     t: &Text,
     form: &mut PasteForm,
     settings: &Settings,
     places: &Places,
+    queued: &[String],
     ext: &str,
     ui: &mut egui::Ui,
     actions: &mut Vec<Action>,
 ) {
+    form.refresh(settings, places, queued);
     let p = theme::palette(ui);
     ui.set_width(480.0);
     ui.heading(t.paste_title);
@@ -253,12 +484,123 @@ pub(super) fn ui(
             .on_hover_text(t.paste_name);
             ui.end_row();
             ui.label(t.paste_episode);
-            ui.add(
-                egui::TextEdit::singleline(&mut form.episode)
-                    .hint_text(t.paste_optional)
-                    .desired_width(80.0),
-            )
-            .on_hover_text(t.paste_episode_help);
+            ui.horizontal(|ui| {
+                let typed = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut form.episode)
+                            .hint_text(t.paste_optional)
+                            .desired_width(80.0),
+                    )
+                    .on_hover_text(t.paste_episode_help);
+                if typed.changed() {
+                    form.episode_auto = false;
+                }
+                let mut from_folder = settings.episodes_from_folder();
+                let picked = egui::ComboBox::from_id_salt("paste-count")
+                    .selected_text(if from_folder {
+                        t.paste_count_folder
+                    } else {
+                        t.paste_count_previous
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut from_folder, true, t.paste_count_folder)
+                            .changed()
+                            | ui.selectable_value(&mut from_folder, false, t.paste_count_previous)
+                                .changed()
+                    });
+                picked.response.on_hover_text(t.paste_count_help);
+                if picked.inner == Some(true) {
+                    actions.push(Action::PasteCount(from_folder));
+                }
+            });
+            ui.end_row();
+            if let Some(latest) = form.found.latest() {
+                ui.label("");
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let weak = |text: &str| RichText::new(text).color(p.weak).size(12.0);
+                    ui.label(weak(&(t.paste_found)(form.found.count(), &latest)));
+                    let missing = form.found.missing();
+                    if !missing.is_empty() {
+                        ui.label(weak(t.paste_missing));
+                        let width = latest.len();
+                        for n in missing {
+                            let label = format!("{n:0width$}");
+                            if ui
+                                .link(RichText::new(&label).size(12.0))
+                                .on_hover_text(t.paste_missing_help)
+                                .clicked()
+                            {
+                                form.episode = label;
+                                form.episode_auto = false;
+                            }
+                        }
+                    }
+                });
+                ui.end_row();
+            }
+            ui.label(t.paste_file_name);
+            ui.vertical(|ui| {
+                let made = form.made_name();
+                if !form.own_name {
+                    form.file_name.clone_from(&made);
+                }
+                ui.horizontal(|ui| {
+                    let typed = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut form.file_name)
+                                .hint_text(&made)
+                                .desired_width(230.0),
+                        )
+                        .on_hover_text(t.paste_file_help);
+                    if typed.changed() {
+                        form.own_name = true;
+                    }
+                    ui.label(RichText::new(format!(".{ext}")).color(p.weak));
+                    ui.add_enabled_ui(form.own_name, |ui| {
+                        if widgets::button(
+                            ui,
+                            Kind::Secondary,
+                            Some(Icon::Retry),
+                            t.paste_file_default,
+                        )
+                        .on_hover_text(t.paste_file_default_help)
+                        .clicked()
+                        {
+                            form.own_name = false;
+                            form.file_name.clone_from(&made);
+                        }
+                    });
+                });
+                let note = |ui: &mut egui::Ui, text: &str, color| {
+                    ui.add(egui::Label::new(RichText::new(text).color(color).size(12.0)).wrap());
+                };
+                if form.own_name {
+                    note(ui, t.paste_file_own, p.weak);
+                }
+                if !form.own_name && form.found.has(&form.episode) {
+                    let episode = episode_label(&form.episode).unwrap_or_default();
+                    note(ui, &(t.paste_episode_taken)(&episode), p.danger);
+                } else if form.name_taken(settings) {
+                    let stem = relative(settings, &form.name());
+                    let stem = stem.file_name().unwrap_or_default().to_string_lossy();
+                    note(
+                        ui,
+                        &(t.paste_name_taken)(&format!("{stem} (2).{ext}")),
+                        p.danger,
+                    );
+                }
+                // The naming setting or the file system changed it: say how.
+                let saved = with_ext(relative(settings, &form.name()), ext);
+                let shown = format!("{}.{ext}", form.name());
+                if saved != Path::new(&shown) {
+                    note(
+                        ui,
+                        &(t.paste_saves_as)(&saved.display().to_string()),
+                        p.weak,
+                    );
+                }
+            });
             ui.end_row();
             ui.label(t.paste_referer);
             ui.vertical(|ui| {
@@ -276,15 +618,6 @@ pub(super) fn ui(
             });
             ui.end_row();
         });
-    if form.read.is_ok() {
-        ui.add_space(4.0);
-        let name = format!("{}.{ext}", form.name());
-        ui.label(
-            RichText::new((t.paste_saves_as)(&name))
-                .color(p.weak)
-                .size(12.0),
-        );
-    }
     ui.add_space(8.0);
     let running = matches!(form.check, Check::Running);
     ui.add_enabled_ui(form.usable() && !running, |ui| {
@@ -346,6 +679,65 @@ mod tests {
         assert_eq!(next_episode("9"), "10");
         assert_eq!(next_episode("SP"), "");
         assert_eq!(next_episode(""), "");
+    }
+
+    fn stems(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_lowercase()).collect()
+    }
+
+    #[test]
+    fn episodes_there_are_found_by_title_whatever_the_case_or_width() {
+        let settings = Settings::default();
+        let there = stems(&[
+            "My Show-01",
+            "my show-02",
+            "My Show-05",
+            "My Show 2-07",
+            "My Show-SP",
+            "My Show",
+            "Other-09",
+        ]);
+        let found = find(&settings, "My Show", &there);
+        assert_eq!(found.count(), 3);
+        assert_eq!(found.latest().as_deref(), Some("05"));
+        assert_eq!(
+            found.next().as_deref(),
+            Some("06"),
+            "after the newest, not the count"
+        );
+        assert_eq!(found.missing(), vec![3, 4]);
+        assert!(found.has("2") && found.has("02") && !found.has("3"));
+        // As wide as written.
+        let found = find(&settings, "Long", &stems(&["Long-099"]));
+        assert_eq!(found.next().as_deref(), Some("100"));
+        let found = find(&settings, "Long", &stems(&["Long-009"]));
+        assert_eq!(found.next().as_deref(), Some("010"));
+        assert_eq!(find(&settings, "", &there), Found::default());
+        assert_eq!(find(&settings, "Nothing", &there).next(), None);
+    }
+
+    #[test]
+    fn the_naming_setting_is_followed_when_finding_episodes() {
+        let settings = Settings {
+            single_template: "Videos/{title} [hd]".into(),
+            ..Settings::default()
+        };
+        assert_eq!(
+            relative(&settings, "Show-03"),
+            Path::new("Videos").join("Show-03 [hd]")
+        );
+        let found = find(&settings, "Show", &stems(&["Show-03 [hd]", "Show-04"]));
+        assert_eq!(found.latest().as_deref(), Some("03"));
+        // Characters a file name cannot hold are changed alike.
+        let settings = Settings::default();
+        let name = relative(&settings, "A: B-01");
+        let found = find(&settings, "A: B", &[stem_key(&name)]);
+        assert_eq!(found.latest().as_deref(), Some("01"));
+    }
+
+    #[test]
+    fn a_name_with_a_dot_keeps_it_before_the_extension() {
+        assert_eq!(with_ext("Ep.1".into(), "mp4"), PathBuf::from("Ep.1.mp4"));
     }
 
     #[test]

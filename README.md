@@ -285,9 +285,18 @@ start with: it fetches the key and the first piece, decrypts the piece and
 looks at what came out, and says where it stopped if it did (the key refused,
 the piece refused, or a key or IV that does not fit); it runs by itself as
 soon as a playlist is pasted. Give it a **Title** and, for a series, an
-**Episode**: `3` saves it as `Title-03`, and the next playlist pasted starts
-with the same title and the next episode (left empty, the title is the
-playlist's folder name). **Add to the queue** then downloads it as one
+**Episode**: `3` saves it as `Title-03` (left empty, the title is the
+playlist's folder name). The next playlist pasted starts with the same title
+and the next episode filled in, counted one of two ways, picked beside it:
+**After the folder's newest** (the default) takes the highest episode of
+that title in the download folder and the queue and adds one, so a missing
+episode never makes two files the same number, and names the missing ones,
+a click away; **After the last one added** counts on from the video added
+before, until reelgene closes. An episode that is there already is said to
+be. **File name** shows the whole name the file gets; type over it for a
+name of your own, which then stays as typed until **Default** puts the
+title-and-episode one back. A name that is taken is never written over: the
+new file gets ` (2)`. **Add to the queue** then downloads it as one
 video, ahead of anything waiting in the queue and, if every place is taken,
 in one more beside them, so that its links do not lapse while it waits. A
 web page can be given for servers that check the Referer.

@@ -101,6 +101,22 @@ pub struct Model {
     pub held: bool,
 }
 
+/// The names of the single videos the queue is still to save in `dir`:
+/// finished ones are files there by now.
+pub fn queued_singles(model: &Model, dir: &std::path::Path) -> Vec<String> {
+    model
+        .jobs
+        .iter()
+        .filter(|j| j.out_dir == dir)
+        .filter_map(|j| match j.episodes.as_slice() {
+            [ep] if ep.title == j.title && !matches!(ep.status, Status::Done { .. }) => {
+                Some(j.title.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 impl Model {
     pub fn load(&mut self, jobs: Vec<JobView>, now: f64) {
         self.jobs = jobs.into_iter().map(|j| row(j, now - 10.0)).collect();
