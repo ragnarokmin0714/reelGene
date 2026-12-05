@@ -782,6 +782,10 @@ pub struct Judged {
     /// For a version: the index of the link it is a version of.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub of: Option<usize>,
+    /// For an advert: what gave it away, its network's host or a word in
+    /// its address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<&'static str>,
 }
 
 /// One playlist read takes no longer than this: the popup is waiting.
@@ -793,6 +797,9 @@ pub async fn measure(http: &reelgene_core::http::Http, links: &[handoff::Link]) 
     use reelgene_core::sift::{self, Verdict};
     let cancel = tokio_util::sync::CancellationToken::new();
     let measured = futures::future::join_all(links.iter().map(|l| async {
+        if !may_measure(l) {
+            return None;
+        }
         let read = sift::measure(http, &l.url, &l.headers, &cancel);
         tokio::time::timeout(MEASURE_TIMEOUT, read)
             .await
@@ -804,22 +811,35 @@ pub async fn measure(http: &reelgene_core::http::Http, links: &[handoff::Link]) 
     sift::judge(&pairs)
         .into_iter()
         .zip(&pairs)
-        .map(|(verdict, (_, m))| {
-            let (verdict, of) = match verdict {
-                Verdict::Video => ("video", None),
-                Verdict::Version(of) => ("version", Some(of)),
-                Verdict::Short => ("short", None),
-                Verdict::Advert => ("advert", None),
-                Verdict::Unknown => ("unknown", None),
+        .map(|(verdict, (url, m))| {
+            let (verdict, of, why) = match verdict {
+                Verdict::Video => ("video", None, None),
+                Verdict::Version(of) => ("version", Some(of), None),
+                Verdict::Short => ("short", None, None),
+                Verdict::Advert => ("advert", None, sift::advert_mark(url)),
+                Verdict::Unknown => ("unknown", None, None),
             };
             Judged {
-                secs: m.map(|m| m.secs),
-                live: m.is_some_and(|m| m.live),
+                secs: m.as_ref().map(|m| m.secs),
+                live: m.as_ref().is_some_and(|m| m.live),
                 verdict,
                 of,
+                why,
             }
         })
         .collect()
+}
+
+/// Whether a link is fetched to be measured. Nobody clicked anything for
+/// that, so a public page's word never sends reelgene into the local network
+/// (the engine's guard, `net::may_follow`): a link on it with a public
+/// Referer is left unmeasured.
+fn may_measure(link: &handoff::Link) -> bool {
+    link.headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("referer"))
+        .and_then(|(_, value)| Url::parse(value).ok())
+        .is_none_or(|from| reelgene_core::net::may_follow(&from, &link.url))
 }
 
 fn given(seen: Seen) -> Given {
@@ -1063,6 +1083,45 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{}", String::from_utf8_lossy(bad));
         }
+    }
+
+    /// Measuring is asked for by opening the popup, not by a click on a
+    /// link: a public page cannot have reelgene fetch from the local network
+    /// that way, while a page on it can.
+    #[tokio::test]
+    async fn a_public_page_never_has_the_local_network_measured() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = format!("http://{}", server.local_addr().unwrap());
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = std::sync::Arc::clone(&asked);
+        tokio::spawn(async move {
+            while let Ok((mut conn, _)) = server.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = conn.read(&mut buf).await;
+                let body = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\na.ts\n#EXT-X-ENDLIST\n";
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = conn.write_all(reply.as_bytes()).await;
+            }
+        });
+        let link = |referer: &str| handoff::Link {
+            url: Url::parse(&format!("{at}/v/index.m3u8")).unwrap(),
+            title: None,
+            headers: vec![("Referer".to_owned(), referer.to_owned())],
+        };
+        let http =
+            reelgene_core::http::Http::new(reelgene_core::http::HttpConfig::default()).unwrap();
+        let public = measure(&http, &[link("https://site.example/watch")]).await;
+        assert_eq!((public[0].verdict, public[0].secs), ("unknown", None));
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        let local = measure(&http, &[link(&format!("{at}/watch"))]).await;
+        assert_eq!((local[0].verdict, local[0].secs), ("video", Some(6.0)));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 
     #[test]

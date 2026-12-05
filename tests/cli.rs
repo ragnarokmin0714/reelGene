@@ -715,15 +715,18 @@ fn the_extension_hears_which_playlists_look_like_adverts() {
     let base = serve(HashMap::from([
         ("/v/main.m3u8", vod(1500)),
         ("/s/pre.m3u8", vod(30)),
+        ("/ads/spot.m3u8", vod(40)),
     ]));
     let home = Home::new("native-measure");
+    // The page is on the test's own server: a public page's links into the
+    // local network are not measured (`browser::may_measure`).
     let link =
-        |path: &str| json!({ "url": format!("{base}{path}"), "referer": "https://site.example/w" });
+        |path: &str| json!({ "url": format!("{base}{path}"), "referer": format!("{base}/w") });
     let (out, answers) = as_browser(
         &home,
         EXTENSION,
         &[json!({ "v": 1, "cmd": "measure", "links": [
-            link("/s/pre.m3u8"), link("/v/main.m3u8"), link("/v/gone.m3u8"),
+            link("/s/pre.m3u8"), link("/v/main.m3u8"), link("/v/gone.m3u8"), link("/ads/spot.m3u8"),
         ] })],
     );
     assert!(out.status.success(), "{}", text(&out));
@@ -733,6 +736,7 @@ fn the_extension_hears_which_playlists_look_like_adverts() {
             { "secs": 30.0, "live": false, "verdict": "short" },
             { "secs": 1500.0, "live": false, "verdict": "video" },
             { "live": false, "verdict": "unknown" },
+            { "secs": 40.0, "live": false, "verdict": "advert", "why": "ads" },
         ] }),
         "{answers:?}"
     );

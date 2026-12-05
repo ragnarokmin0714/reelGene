@@ -90,11 +90,18 @@ nothing protected is fetched by another route. With no player in the
 markup, `page.rs` reads absolute `.m3u8` links anywhere in the page (JSON's
 `\/` and `\u002F` undone), at most 12, each passing `net::may_follow`, and
 lets `sift.rs` pick: every one is fetched with the page as Referer and its
-length added up (a master by its first variant); under half the longest is
-an advert or preview, within 2 s / 1 % of a kept one is another version
-(masters kept first), and advert networks' hosts or whole words (`ads`,
-`preroll`, `trailer`, …) in host or path mark adverts; the longest measured
-is kept even so, so a wrong word never loses the video. Such an episode's
+length added up (a master by its first variant, keeping the lists it
+names); under half the longest *and* at most 3 minutes is an advert or
+preview (`SHORT_MAX`: a 10-minute video beside a film is a video); within
+2 s / 1 % of a kept one is another version only when the addresses say so
+too (`versions`: a master naming it, the same path on another host, or
+paths differing only in quality words such as `720p`, `hd`, `800k`), so two
+episodes of one length both stay (masters kept first); advert networks'
+hosts always mark adverts, while whole words (`ads`, `preroll`, `trailer`,
+…) in host or path mark only what is unmeasured or no longer than
+`SHORT_MAX`; the longest measured is kept even so, so a wrong word never
+loses the video. Roger, 2026-12-06: some videos were misjudged; the
+episode-length and word cases above were the likely ones. Such an episode's
 hint holds the link without its query (`path`), since signatures change;
 older hints by position still work. The extension's popup asks the same
 judge (`measure` message) and folds what is not the video away.
