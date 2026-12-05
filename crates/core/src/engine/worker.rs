@@ -90,6 +90,7 @@ pub(super) async fn run(
                 Ctx {
                     http: &sh.http,
                     cancel,
+                    cookies: sh.cookies.as_ref(),
                 },
             )
             .await?;

@@ -14,6 +14,12 @@
 //! copied to the clipboard are never fetched; only links the user adds are.
 //! The recipe is the page and the video's position on it: the page is read
 //! again before every attempt, so signed links are always fresh.
+//!
+//! Some pages show their player only to someone signed in. A page that
+//! names no video is read once more with the cookies the user imported for
+//! its site, if there are any (`Ctx::cookie_header`); the recipe then says
+//! so (`signed_in`), never what they were. Only the page gets them: the
+//! playlists measured and the video itself are fetched without.
 
 use super::{Ctx, Discovered, EpisodeRef, ItemKind, MediaKind, Resolved, Resolver};
 use crate::error::{Error, Result};
@@ -42,7 +48,11 @@ impl Resolver for Page {
     }
 
     async fn discover(&self, url: &Url, cx: Ctx<'_>) -> Result<Discovered> {
-        let html = cx.get_text(url, &[]).await?;
+        let (html, signed_in) = read_page(url, &cx).await?;
+        let spec = match signed_in {
+            true => json!({ "url": url.as_str(), "signed_in": true }),
+            false => json!({ "url": url.as_str() }),
+        };
         let videos = videos(&html, url);
         // A video in the markup is found by its place; one from the scripts
         // by its address without the query, which signatures change.
@@ -67,7 +77,7 @@ impl Resolver for Page {
         // One episode of a series: file it under the series, by its number.
         if !several && let Some(ep) = super::title::split_episode(&title) {
             return Ok(Discovered {
-                spec: json!({ "url": url.as_str() }),
+                spec: spec.clone(),
                 episodes: vec![EpisodeRef {
                     index: ep.index,
                     title: ep.label,
@@ -78,7 +88,7 @@ impl Resolver for Page {
             });
         }
         Ok(Discovered {
-            spec: json!({ "url": url.as_str() }),
+            spec,
             episodes: hints
                 .into_iter()
                 .enumerate()
@@ -103,7 +113,16 @@ impl Resolver for Page {
             .and_then(|s| Url::parse(s).ok())
             .ok_or_else(|| Error::resolver(ID, "the stored page link is unreadable"))?;
         let n = hint["n"].as_u64().unwrap_or(0) as usize;
-        let html = cx.get_text(&page, &[]).await?;
+        // Signed in as when it was found, while the cookies are still there.
+        let cookie = spec["signed_in"]
+            .as_bool()
+            .unwrap_or(false)
+            .then(|| cx.cookie_header(&page))
+            .flatten();
+        let headers: Vec<(String, String)> = cookie
+            .map(|c| vec![("Cookie".into(), c)])
+            .unwrap_or_default();
+        let html = cx.get_text(&page, &headers).await?;
         let gone = || Error::resolver(ID, "the video is no longer on the page");
         let (url, kind) = match hint["path"].as_str() {
             Some(path) => scripted(&html, &page)
@@ -119,6 +138,26 @@ impl Resolver for Page {
             // What the page's own player would send.
             headers: vec![("Referer".into(), page.to_string())],
         })
+    }
+}
+
+/// The page as the user sees it: read again with the cookies they imported
+/// for its site when, without them, it names no video. Says whether it was.
+async fn read_page(url: &Url, cx: &Ctx<'_>) -> Result<(String, bool)> {
+    let html = cx.get_text(url, &[]).await?;
+    if !videos(&html, url).is_empty() || !scripted(&html, url).is_empty() {
+        return Ok((html, false));
+    }
+    match cx.cookie_header(url) {
+        Some(cookie) => {
+            log::info!(
+                "{} names no video; reading it again signed in",
+                crate::net::redact(url)
+            );
+            let signed_in = cx.get_text(url, &[("Cookie".into(), cookie)]).await?;
+            Ok((signed_in, true))
+        }
+        None => Ok((html, false)),
     }
 }
 

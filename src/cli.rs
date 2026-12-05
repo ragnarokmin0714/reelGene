@@ -94,8 +94,8 @@ pub enum Cmd {
         from: Option<PathBuf>,
     },
     /// Cookies for videos that need signing in (age-restricted, members-only):
-    /// show what was imported, import a cookies.txt, or remove it. yt-dlp
-    /// gets them only when a video asks to sign in.
+    /// show what was imported, import a cookies.txt, or remove it. Used only
+    /// when a video asks to sign in: by yt-dlp, or for that site's page.
     Cookies {
         #[command(subcommand)]
         action: Option<CookiesCmd>,

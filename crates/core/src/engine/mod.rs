@@ -64,6 +64,9 @@ pub struct EngineConfig {
     /// overloaded), wait this long and try again, once per entry; then fail.
     pub retry_delays: Vec<Duration>,
     pub free_space: FreeSpace,
+    /// The cookies the user imported (yt-dlp's jar), offered to resolvers
+    /// for their own requests to a site (`Ctx::cookie_header`).
+    pub cookies: Option<crate::cookies::CookieJar>,
 }
 
 impl Default for EngineConfig {
@@ -80,6 +83,7 @@ impl Default for EngineConfig {
             pace: None,
             retry_delays: [60, 300, 900].map(Duration::from_secs).to_vec(),
             free_space: Arc::new(|p: &Path| fs4::available_space(p)),
+            cookies: None,
         }
     }
 }
@@ -347,6 +351,7 @@ struct Shared {
     /// from the settings without a restart.
     ffmpeg: std::sync::Mutex<Option<Ffmpeg>>,
     free_space: FreeSpace,
+    cookies: Option<crate::cookies::CookieJar>,
     events: broadcast::Sender<Event>,
 }
 
@@ -386,6 +391,7 @@ impl Engine {
             segments: cfg.segments.max(1),
             ffmpeg: std::sync::Mutex::new(cfg.ffmpeg),
             free_space: cfg.free_space,
+            cookies: cfg.cookies,
             events,
         });
         let loaded = shared.store.load().await?;
@@ -473,6 +479,7 @@ impl Engine {
         let cx = Ctx {
             http: &self.shared.http,
             cancel: &cancel,
+            cookies: self.shared.cookies.as_ref(),
         };
         let mut last = None;
         let mut missing = None;
@@ -520,6 +527,7 @@ impl Engine {
         let cx = Ctx {
             http,
             cancel: &cancel,
+            cookies: self.shared.cookies.as_ref(),
         };
         let resolved = r.resolve(&found.found.spec, &ep.hint, cx).await?;
         if resolved.kind != crate::resolver::MediaKind::Hls

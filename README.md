@@ -375,7 +375,8 @@ never runs.
 Some videos are shown only to someone signed in: age-restricted or
 members-only ones. yt-dlp then fails with "Sign in to confirm…" or a hint to
 use cookies. Give reelgene the cookies of a signed-in browser once, and it
-hands them to yt-dlp for such videos:
+hands them to yt-dlp for such videos, and reads with them a page that shows
+its player only to someone signed in:
 
 1. Make a **separate account** for this, not your main one (for
    age-restricted videos, an adult one). Downloading with cookies can break a
@@ -397,9 +398,13 @@ and the sites, never the values.
 
 - yt-dlp gets the cookies **only after it said a video needs signing in**,
   for that one run, in a file only you can read that is deleted afterwards.
-  Cookies the site renewed during the run are kept. They go nowhere else:
-  not to reelgene's own downloads, not into the queue, the log or a problem
-  report.
+  Cookies the site renewed during the run are kept.
+- A page reelgene reads itself gets them **only after it showed no video
+  without them**, and only that site's, as your browser would send them;
+  reelgene then reads that page signed in each time it fetches the video's
+  link again. The video file and the playlists themselves never get them,
+  nor any other site the page sends reelgene to.
+- They go nowhere else: not into the queue, the log or a problem report.
 - On Windows they are kept encrypted for your Windows account (DPAPI):
   another account or computer cannot read them, so after moving a portable
   copy to another computer, import them again. On Linux they are kept in a
@@ -448,8 +453,8 @@ folder appears as `~`; read it before sending it anyway.
   which only this extension may use; never a local network port. It sends a
   link, the page's title, and the `Referer` and `Origin` of the request, and
   only when you click; cookies and sign-in headers stay in the browser.
-- **Cookies** you import are kept like passwords and given only to yt-dlp,
-  only for a video that asks to sign in (see
+- **Cookies** you import are kept like passwords and used only when a
+  video asks to sign in: by yt-dlp, or for the page of that site (see
   [Videos that need signing in](#videos-that-need-signing-in)).
 - **TLS** certificate checks cannot be turned off. No code is loaded at run
   time: everything is compiled in.

@@ -601,7 +601,7 @@ pub static EN: Text = Text {
     yt_unofficial: "Run unofficial builds without checking them",
     yt_unofficial_help: "For a yt-dlp from pip or a distribution package. It then runs unchecked, so a changed copy would run too.",
     cookies_heading: "Cookies for signing in",
-    cookies_about: "For videos a site shows only to someone signed in, such as age-restricted or members-only ones. yt-dlp gets the cookies only after it says a video needs signing in, for that one run; they go nowhere else.",
+    cookies_about: "For videos a site shows only to someone signed in, such as age-restricted or members-only ones. They are used only when a video needs signing in: yt-dlp gets them for that one run, and a page that shows no video without them is read again with that site's; they go nowhere else.",
     cookies_none: "No cookies imported.",
     cookies_have: |s, date| {
         let mut sites = s
@@ -981,7 +981,7 @@ pub static ZH_TW: Text = Text {
     yt_unofficial: "不驗證，直接執行非官方版本",
     yt_unofficial_help: "給用 pip 或系統套件安裝的 yt-dlp 用。這種 yt-dlp 不會被驗證，被竄改過的版本也會照樣執行。",
     cookies_heading: "登入用的 Cookie",
-    cookies_about: "用在網站只給登入者看的影片，例如年齡限制或會員限定的影片。只有 yt-dlp 回報影片需要登入時，cookie 才會交給它，而且只用那一次，不會送到其他地方。",
+    cookies_about: "用在網站只給登入者看的影片，例如年齡限制或會員限定的影片。只在影片需要登入時才用：yt-dlp 回報需要登入時交給它，只用那一次；網頁不登入就找不到影片時，用那個網站的 cookie 再讀一次。不會送到其他地方。",
     cookies_none: "尚未匯入 cookie。",
     cookies_have: |s, date| {
         let mut sites = s

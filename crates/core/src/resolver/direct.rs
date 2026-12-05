@@ -169,6 +169,7 @@ mod tests {
         let cx = Ctx {
             http: &http,
             cancel: &cancel,
+            cookies: None,
         };
         let d = Direct
             .discover(&u("https://cdn.example/drama/ep01/index.m3u8"), cx)
@@ -194,6 +195,7 @@ mod tests {
         let cx = Ctx {
             http: &http,
             cancel: &cancel,
+            cookies: None,
         };
         let spec = json!({
             "url": "https://cdn.example/a.m3u8",
@@ -213,6 +215,7 @@ mod tests {
         let cx = Ctx {
             http: &http,
             cancel: &cancel,
+            cookies: None,
         };
         let err = Direct
             .resolve(&json!({}), &json!({}), cx)

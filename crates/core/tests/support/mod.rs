@@ -34,6 +34,9 @@ pub struct Route {
     pub ranges: bool,
     /// Consumed one per request, before the normal answer.
     pub faults: VecDeque<Fault>,
+    /// What a request without this cookie (`name=value`) gets instead: a
+    /// page shown differently to someone signed in.
+    pub signed_out: Option<(String, Vec<u8>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +99,21 @@ impl FakeCdn {
                 etag: Some(etag),
                 ranges: true,
                 faults: VecDeque::new(),
+                signed_out: None,
+            },
+        );
+    }
+
+    /// `body` for a request carrying `cookie`, `signed_out` for any other.
+    pub fn serve_signed_in(&self, path: &str, cookie: &str, body: &str, signed_out: &str) {
+        self.route(
+            path,
+            Route {
+                body: body.into(),
+                etag: None,
+                ranges: false,
+                faults: VecDeque::new(),
+                signed_out: Some((cookie.into(), signed_out.into())),
             },
         );
     }
@@ -190,9 +208,16 @@ async fn handle(mut stream: TcpStream, state: Arc<Mutex<State>>) {
         }
     };
 
-    let Some(route) = route else {
+    let Some(mut route) = route else {
         return respond(&mut stream, 404, &[], b"", None).await;
     };
+    if let Some((cookie, other)) = route.signed_out.take()
+        && !headers
+            .get("cookie")
+            .is_some_and(|c| c.split("; ").any(|p| p == cookie))
+    {
+        route.body = other;
+    }
     let mut cut = None;
     match fault {
         Some(Fault::Status(code, retry_after)) => {

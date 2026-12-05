@@ -11,7 +11,13 @@
 //! lent for that one run (`lend`), in a file only the user can read, and
 //! removed afterwards. yt-dlp writes back what the site renewed, and that is
 //! kept (`give_back`), so the session lasts as long as the site allows.
-//! Cookies never go anywhere else: not to the engine, not into the queue.
+//!
+//! A resolver may ask for the `Cookie` header they give one address
+//! (`header_for`, through `Ctx::cookie_header`) for its own requests to that
+//! site, as a browser would send them: the page resolver does, when a page
+//! names no video without them. Never in `Resolved::headers`, which go to
+//! every host a video is served from; never logged, never stored.
+//! Cookies never go anywhere else: not into the queue.
 
 use crate::error::{Error, Result};
 use std::fmt;
@@ -208,6 +214,22 @@ impl CookieJar {
         }))
     }
 
+    /// The `Cookie` header a browser would send `url` from these cookies:
+    /// those of its host (or a parent domain that allows subdomains) and
+    /// path, secure ones only over https, none expired. `None` when there
+    /// are none for it, or none can be read.
+    pub fn header_for(&self, url: &url::Url, now: u64) -> Option<String> {
+        let text = match self.read() {
+            Ok((text, _)) => text,
+            Err(e) => {
+                log::warn!("cannot read the imported cookies: {e}");
+                return None;
+            }
+        };
+        let pairs = cookies_for(std::str::from_utf8(&text).ok()?, url, now);
+        (!pairs.is_empty()).then(|| pairs.join("; "))
+    }
+
     /// A plain copy for one yt-dlp run, in a file only the user can read,
     /// removed when the `Lent` is dropped.
     pub fn lend(&self) -> Result<Lent> {
@@ -317,6 +339,44 @@ impl CookieJar {
 }
 
 /// A plain copy of the cookies for one yt-dlp run.
+/// `name=value` for each cookie in a `cookies.txt` that `url` gets (see
+/// `CookieJar::header_for`), in the file's order.
+fn cookies_for(text: &str, url: &url::Url, now: u64) -> Vec<String> {
+    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+        return Vec::new();
+    };
+    let path = url.path();
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
+        if line.starts_with('#') {
+            continue;
+        }
+        let [domain, subdomains, cookie_path, secure, expiry, name, value] =
+            line.split('\t').collect::<Vec<_>>()[..]
+        else {
+            continue;
+        };
+        let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+        let host_ok = host == domain
+            || (subdomains.eq_ignore_ascii_case("TRUE")
+                && host.ends_with(&domain)
+                && host[..host.len() - domain.len()].ends_with('.'));
+        // `/a` covers `/a` and `/a/b`, not `/ab`.
+        let path_ok = path.starts_with(cookie_path)
+            && (cookie_path.ends_with('/')
+                || path.len() == cookie_path.len()
+                || path[cookie_path.len()..].starts_with('/'));
+        let secure_ok = !secure.eq_ignore_ascii_case("TRUE") || url.scheme() == "https";
+        let fresh = expiry.parse::<u64>().is_ok_and(|e| e == 0 || e >= now);
+        if host_ok && path_ok && secure_ok && fresh && !name.is_empty() {
+            out.push(format!("{name}={value}"));
+        }
+    }
+    out
+}
+
 pub struct Lent {
     path: PathBuf,
     text: Vec<u8>,
@@ -359,6 +419,31 @@ pub fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_site_gets_the_cookies_a_browser_would_send_it() {
+        let jar = "# Netscape HTTP Cookie File\n\
+                   .site.example\tTRUE\t/\tTRUE\t0\tsid\tabc\n\
+                   site.example\tFALSE\t/watch\tFALSE\t9999999999\tpref\tdark\n\
+                   #HttpOnly_.site.example\tTRUE\t/\tFALSE\t0\tauth\ttok\r\n\
+                   other.example\tTRUE\t/\tFALSE\t0\tx\ty\n\
+                   .site.example\tTRUE\t/\tFALSE\t1\told\tgone\n";
+        let get = |url: &str| cookies_for(jar, &url::Url::parse(url).unwrap(), 1000);
+        assert_eq!(
+            get("https://site.example/watch/9"),
+            ["sid=abc", "pref=dark", "auth=tok"]
+        );
+        // A subdomain: only the cookies that allow it.
+        assert_eq!(
+            get("https://www.site.example/watch"),
+            ["sid=abc", "auth=tok"]
+        );
+        // Secure ones never over http; a path covers itself and below it.
+        assert_eq!(get("http://site.example/watchlist"), ["auth=tok"]);
+        // Ending in the same letters is not being a subdomain.
+        assert!(get("https://evilsite.example/").is_empty());
+        assert!(get("https://example/").is_empty());
+    }
 
     const NOW: u64 = 1_800_000_000;
 

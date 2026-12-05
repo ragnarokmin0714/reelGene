@@ -784,6 +784,63 @@ async fn discover_then_add_names_the_file_from_the_link() {
     assert!(!job.source.contains('?'));
 }
 
+/// A page that shows its player only to someone signed in is read again
+/// with the user's cookies for it; the video itself never gets them.
+#[tokio::test]
+async fn a_page_for_members_is_read_with_the_cookies_for_its_site() {
+    let cdn = FakeCdn::start().await;
+    cdn.serve_signed_in(
+        "/members/7",
+        "sid=abc",
+        "<html><title>Members only</title><video src=\"/v/clip.mp4\"></video></html>",
+        "<html><title>Sign in</title><p>Sign in to watch.</p></html>",
+    );
+    cdn.serve("/v/clip.mp4", b"\0\0\0\x18ftypisom-video".to_vec());
+    let jar_dir = scratch("members-jar");
+    let file = jar_dir.join("cookies.txt");
+    std::fs::write(&file, "127.0.0.1\tFALSE\t/\tFALSE\t0\tsid\tabc\n").unwrap();
+    let jar = reelgene_core::cookies::CookieJar::new(
+        jar_dir.join("cookies.sealed"),
+        Box::new(reelgene_core::cookies::Plain),
+    );
+    jar.import(&file, reelgene_core::cookies::now()).unwrap();
+    let mut h = harness_with("members", |cfg| cfg.cookies = Some(jar)).await;
+    let page = cdn.url("/members/7");
+
+    let found = h.engine.discover(&page, None).await.unwrap();
+    assert_eq!(found.resolver, "page");
+    assert_eq!(found.found.title, "Members only");
+    assert_eq!(found.found.spec["signed_in"], true);
+    assert!(
+        !found.found.spec.to_string().contains("abc"),
+        "never stored"
+    );
+    h.engine
+        .add(found.into_job(page.clone(), h.out()))
+        .await
+        .unwrap();
+    let ep = h.engine.snapshot().await.unwrap()[0].episodes[0].id;
+    let output = h.done(ep).await;
+    assert_eq!(output, h.out().join("Members only.mp4"));
+
+    let cookie = |path: &str| -> Vec<Option<String>> {
+        cdn.hits(path)
+            .into_iter()
+            .map(|h| h.headers.get("cookie").cloned())
+            .collect()
+    };
+    // Without, with (finding it), with again (before downloading it).
+    let page_cookies = cookie("/members/7");
+    assert_eq!(page_cookies[0], None);
+    assert!(
+        page_cookies[1..]
+            .iter()
+            .all(|c| c.as_deref() == Some("sid=abc"))
+    );
+    assert!(cookie("/v/clip.mp4").iter().all(Option::is_none));
+    std::fs::remove_dir_all(&jar_dir).ok();
+}
+
 const ERROR_PAGE: &str = "<!DOCTYPE html><html><body><h1>403 Forbidden</h1></body></html>";
 
 #[tokio::test]

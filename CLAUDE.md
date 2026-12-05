@@ -128,7 +128,7 @@ hand-written RSA that is wrong accepts forgeries. Tests sign with a key made
 on the spot (`tests/support/signer.rs`) and check the real release of
 2026-10-21 (`tests/data/`).
 
-**Cookies, for yt-dlp only** (`cookies.rs`, `app/seal.rs`). The user
+**Cookies, for signing in** (`cookies.rs`, `app/seal.rs`). The user
 imports a Netscape `cookies.txt`; it is checked (not text, JSON, no cookie,
 all expired: refused; 1 MiB cap) and kept as `<data>/cookies.sealed`: a
 `reelgene-cookies 1 <seal> <imported>` line, then the text sealed by DPAPI
@@ -139,9 +139,18 @@ cookies first; only when its error asks to sign in (`asks_to_sign_in`: its
 run once more with `--cookies <copy>`, a 0600 copy beside the jar removed on
 drop; what yt-dlp writes back is kept if it still reads as cookies and the
 jar was not replaced or removed meanwhile. Crash leftovers are swept in
-`App::open`, under the instance lock. Cookies never reach the engine, the
-queue, logs or the report; summaries show counts and domains only. Import
-and removal act at once, not on Save.
+`App::open`, under the instance lock. Resolvers get the same jar
+(`EngineConfig::cookies` → `Ctx::cookies`) only through
+`Ctx::cookie_header(url)`: the cookies a browser would send that address
+(`cookies_for`: host or allowed parent domain, path prefix on a `/`
+boundary, secure over https only, unexpired), for the resolver's own
+requests to that site, never in `Resolved::headers` (they reach CDNs);
+reqwest drops `Cookie` on a cross-host redirect, whatever the policy
+(`remove_sensitive_headers` in `on_request`). The page resolver asks only
+when the page named no video without them and records `signed_in: true` in
+the spec, never a value; `resolve` then reads the page signed in while the
+cookies last. Cookies never reach the queue, logs or the report; summaries
+show counts and domains only. Import and removal act at once, not on Save.
 
 **Telling, and choosing, qualities.** `Engine::qualities` resolves the first
 episode and lists its master playlist's variants, one per height (the

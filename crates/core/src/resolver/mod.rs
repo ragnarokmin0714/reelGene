@@ -155,9 +155,21 @@ pub struct Resolved {
 pub struct Ctx<'a> {
     pub http: &'a Http,
     pub cancel: &'a CancellationToken,
+    /// The cookies the user imported, if any: read them only through
+    /// `cookie_header`.
+    pub cookies: Option<&'a crate::cookies::CookieJar>,
 }
 
 impl Ctx<'_> {
+    /// The `Cookie` header the user's imported cookies give `url`, as a
+    /// browser signed in to that site would send it. For the resolver's own
+    /// requests to the site only: never in `Resolved::headers`, which go to
+    /// every host a video is served from. A redirect to another host drops
+    /// it (reqwest does).
+    pub fn cookie_header(&self, url: &Url) -> Option<String> {
+        self.cookies?.header_for(url, crate::cookies::now())
+    }
+
     pub async fn get_text(&self, url: &Url, headers: &[(String, String)]) -> Result<String> {
         self.http.get_text(url, headers, self.cancel).await
     }
