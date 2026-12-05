@@ -1012,7 +1012,7 @@ fn browser(action: Option<BrowserCmd>) -> Result<ExitCode, String> {
             let done = browser::remove(data).map_err(|e| e.to_string())?;
             match done.is_empty() {
                 true => println!("no browser started this reelgene"),
-                false => println!("{} no longer start reelgene", done.join(", ")),
+                false => println!("{} will no longer start reelgene", done.join(", ")),
             }
             println!("remove the extension in the browser too (its Extensions page)");
             return Ok(ExitCode::SUCCESS);

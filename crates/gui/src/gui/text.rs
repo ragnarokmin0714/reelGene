@@ -264,6 +264,7 @@ pub struct Text {
     pub browser_out_of_date: &'static str,
     /// A browser that starts another copy of reelgene, and its path.
     pub browser_other: fn(&str, &str) -> String,
+    pub browser_other_start: fn(&str, &str) -> String,
     pub browser_set_up: &'static str,
     pub browser_set_up_again: &'static str,
     pub browser_open_folder: &'static str,
@@ -641,6 +642,11 @@ pub static EN: Text = Text {
     browser_set_up_for: |names| format!("Set up for {}.", names.join(", ")),
     browser_out_of_date: "The extension's folder is from another version: set up again.",
     browser_other: |name, path| format!("{name} starts another reelgene: {path}"),
+    browser_other_start: |name, path| {
+        format!(
+            "{name}'s extension starts another reelgene, not this one: {path}. Settings → Browser → Set up again makes it start this one."
+        )
+    },
     browser_set_up: "Set up",
     browser_set_up_again: "Set up again",
     browser_open_folder: "Open extension folder",
@@ -1018,6 +1024,11 @@ pub static ZH_TW: Text = Text {
     browser_set_up_for: |names| format!("已為 {} 設定。", names.join("、")),
     browser_out_of_date: "擴充功能資料夾是其他版本的：請重新設定。",
     browser_other: |name, path| format!("{name} 會啟動另一個 reelgene：{path}"),
+    browser_other_start: |name, path| {
+        format!(
+            "{name} 的外掛啟動的是另一個 reelgene，不是這一個：{path}。到 設定 → 瀏覽器 按「重新設定」就會改成這一個。"
+        )
+    },
     browser_set_up: "設定",
     browser_set_up_again: "重新設定",
     browser_open_folder: "開啟擴充功能資料夾",

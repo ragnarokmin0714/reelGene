@@ -122,6 +122,24 @@ fn prune(dir: &Path, now: SystemTime) {
     }
 }
 
+/// The last `n` lines that `keep` picks from all the log files (two weeks'),
+/// oldest first.
+pub fn recent_matching(dir: &Path, n: usize, keep: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut lines = VecDeque::with_capacity(n + 1);
+    for file in log_files(dir) {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        for line in text.lines().filter(|l| keep(l)) {
+            lines.push_back(line.to_owned());
+            if lines.len() > n {
+                lines.pop_front();
+            }
+        }
+    }
+    lines.into()
+}
+
 /// The last `n` lines of the newest log files, oldest first.
 pub fn recent(dir: &Path, n: usize) -> Vec<String> {
     let mut lines = VecDeque::with_capacity(n + 1);

@@ -280,11 +280,13 @@ pub fn remove(data_dir: &Path) -> io::Result<Vec<&'static str>> {
 /// this program's version, and a registration whose program is gone (a
 /// portable folder that moved) is pointed here. One that starts another
 /// program that still exists is left alone: that copy is someone's choice.
-pub fn refresh(data_dir: &Path) -> io::Result<()> {
+/// Those are returned, for the window to say so: an older copy left in a
+/// downloads folder keeps answering the extension otherwise, unseen.
+pub fn refresh(data_dir: &Path) -> io::Result<Vec<(&'static str, PathBuf)>> {
     let exe = this_program()?;
     let status = status(data_dir)?;
     if !status.any_registered() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     if !status.extension_current {
         write_extension(&status.extension_dir)?;
@@ -298,7 +300,19 @@ pub fn refresh(data_dir: &Path) -> io::Result<()> {
     if !gone.is_empty() {
         os::register(data_dir, &exe, |b| gone.contains(&b.name))?;
     }
-    Ok(())
+    Ok(others(&status))
+}
+
+/// The browsers that start another reelgene that is still there.
+pub fn others(status: &Status) -> Vec<(&'static str, PathBuf)> {
+    status
+        .browsers
+        .iter()
+        .filter_map(|(name, r)| match r {
+            Registration::Elsewhere(p) if p.exists() => Some((*name, p.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The program a host manifest names, if it reads as ours.
@@ -1016,6 +1030,27 @@ mod tests {
         assert!(!firefox.exists());
         let states = os::registrations_in(&roots, &other).unwrap();
         assert_eq!(states[0], ("Chrome", Registration::Absent));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn only_another_copy_that_still_exists_is_told() {
+        let root = std::env::temp_dir().join(format!("rg-others-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let old = root.join("old-reelgene");
+        std::fs::write(&old, "").unwrap();
+        let status = Status {
+            extension_dir: root.clone(),
+            extension_current: true,
+            browsers: vec![
+                ("Chrome", Registration::Elsewhere(old.clone())),
+                ("Edge", Registration::Elsewhere(root.join("moved-away"))),
+                ("Firefox", Registration::Here),
+                ("Brave", Registration::Absent),
+                ("Vivaldi", Registration::NoBrowser),
+            ],
+        };
+        assert_eq!(others(&status), [("Chrome", old)]);
         std::fs::remove_dir_all(&root).ok();
     }
 

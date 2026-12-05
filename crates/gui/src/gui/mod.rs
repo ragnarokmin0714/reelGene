@@ -43,6 +43,8 @@ const TOAST_SECS: f64 = 5.0;
 
 /// What background work sends to the window.
 pub(crate) enum Msg {
+    /// Browsers whose extension starts another reelgene, found at start-up.
+    BrowserOthers(Vec<(&'static str, PathBuf)>),
     /// A series, for the episode picker; or why a link could not be read.
     Discovered {
         url: Url,
@@ -468,6 +470,14 @@ impl Gui {
                 }
                 Err(e) => self.toast(e, true),
             },
+            Msg::BrowserOthers(others) => {
+                for (name, path) in others {
+                    let text = (self.t.browser_other_start)(name, &path.display().to_string());
+                    // Long enough to read: it explains an error the
+                    // browser shows without a reason.
+                    self.toast_for(text, true, 20.0);
+                }
+            }
             Msg::Browser(result) => match result {
                 Ok(Some(names)) => self.toast((self.t.browser_done)(&names), false),
                 Ok(None) => self.toast(self.t.browser_removed.to_owned(), false),
@@ -937,11 +947,15 @@ impl Gui {
     }
 
     pub(crate) fn toast(&mut self, text: String, error: bool) {
+        self.toast_for(text, error, TOAST_SECS);
+    }
+
+    pub(crate) fn toast_for(&mut self, text: String, error: bool, secs: f64) {
         let now = self.ctx.input(|i| i.time);
         self.toasts.push(Toast {
             text,
             error,
-            until: now + TOAST_SECS,
+            until: now + secs,
         });
         self.ctx.request_repaint();
     }

@@ -194,12 +194,19 @@ impl Desktop {
         if desktop {
             // Once set up, the extension follows this program's version and
             // a moved portable folder.
-            let data = me.places.data_dir.clone();
-            me.rt.spawn_blocking(move || {
-                if let Err(e) = browser::refresh(&data) {
-                    log::warn!("cannot bring the browser extension up to date: {e}");
-                }
-            });
+            let me2 = Arc::clone(&me);
+            me.rt
+                .spawn_blocking(move || match browser::refresh(&me2.places.data_dir) {
+                    Ok(others) if !others.is_empty() => {
+                        for (name, path) in &others {
+                            log::warn!("{name} starts another reelgene: {}", path.display());
+                        }
+                        let _ = me2.tx.send(Msg::BrowserOthers(others));
+                        me2.wake();
+                    }
+                    Ok(_) => {}
+                    Err(e) => log::warn!("cannot bring the browser extension up to date: {e}"),
+                });
         }
         let weak = Arc::downgrade(&me);
         let schedule = Schedule::follow(&me.rt, &me.engine, move || {

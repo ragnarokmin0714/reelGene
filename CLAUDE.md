@@ -269,7 +269,14 @@ and the default profile is that folder) and on Windows to
 `HKCU\Software\<vendor>\<browser>\NativeMessagingHosts\<host>`.
 At window start `browser::refresh` rewrites the extension if it differs and
 re-points registrations whose program is gone (a moved portable folder),
-leaving ones that start another existing copy alone.
+leaving ones that start another existing copy alone; those it returns
+(`browser::others`), and the window says so in a long toast
+(`Msg::BrowserOthers`), since an older copy left in a downloads folder
+keeps answering the extension unseen otherwise (the likeliest cause of
+Roger's error, 2026-12-05; only Settings → Browser said it before). The
+problem report has a *browser extension* section (this program, the
+extension folder, each browser's registration) and the native host's
+lines from every day's log (`logging::recent_matching`).
 
 **When reelgene finds no video on a page, the user's browser looks**
 (Roger, 2026-11-29, chosen over a headless browser inside reelgene, which
@@ -403,8 +410,9 @@ come, the joined copy and, with ffmpeg, the MP4, plus 256 MiB of headroom.
 only at warn. The core logs what events do not show (retries, host backoff,
 re-resolves, restarts, refused pages); `logging::follow` writes the queue's
 events. Lines carry only redacted URLs and never clipboard content. The
-problem report (`report.rs`) adds settings, the queue and the last 400 log
-lines, with the home folder masked as `~`.
+problem report (`report.rs`) adds settings, the queue, the browser
+registrations with the native host's lines, and the last 400 log lines,
+with the home folder masked as `~`.
 
 **Files.** Every name from a website goes through `paths::sanitize_component`
 (separators, control characters, Windows device names, trailing dots, a

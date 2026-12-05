@@ -2188,3 +2188,25 @@ mod screens {
         }
     }
 }
+
+#[test]
+fn a_browser_that_starts_another_copy_is_told_at_start() {
+    let env = env("browser-others");
+    let mut h = window(&env, english());
+    let old = env.dir.join("old").join("reelgene");
+    // What the start-up refresh sends when an older copy still answers.
+    let _ = h
+        .state_mut()
+        .desktop
+        .tx
+        .send(Msg::BrowserOthers(vec![("Chrome", old.clone())]));
+    h.state_mut().desktop.wake();
+    let said = (EN.browser_other_start)("Chrome", &old.display().to_string());
+    until(&mut h, "the other copy is named", |h| {
+        h.state()
+            .gui
+            .as_ref()
+            .is_some_and(|g| g.toasts.iter().any(|t| t.text == said && t.error))
+    });
+    assert!(said.contains("Settings → Browser → Set up again"), "{said}");
+}

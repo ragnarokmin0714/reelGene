@@ -254,9 +254,13 @@ the extension in the browser yourself.
 messaging host".** The browser tells no more than that, so reelgene writes
 down each time a browser starts it, what it was asked and how that went,
 links without their secrets. **Settings → Export a problem report** puts
-those lines in one text file with the rest. If there are none at the time
-of the error, the browser started some other program: press **Set up**
-again in the reelgene you use.
+those lines in one text file with the rest, under *native host log*, with
+which program each browser starts under *browser extension*. If a browser
+starts another reelgene (an older copy left in another folder), the window
+says so when it opens, and the report says *starts ANOTHER reelgene*:
+press **Set up again** in Settings → Browser of the reelgene you use, then
+reload the extension. If there are no host lines at the time of the error,
+the browser started some other program too.
 
 **When reelgene finds no video on a page.** Some players build the video's
 address in scripts, which only a browser runs, so reelgene cannot see it.
@@ -427,8 +431,8 @@ written on first run with every option spelled out. A log file a day goes in
 `logs/` next to the queue and is kept for two weeks.
 
 When something goes wrong, **Settings → Export a problem report** (or
-`reelgene report`) writes one text file with the settings, the queue and the
-recent log. Links in it have their query strings removed and your home
+`reelgene report`) writes one text file with the settings, the queue, which
+program each browser starts for the extension, and the recent log. Links in it have their query strings removed and your home
 folder appears as `~`; read it before sending it anyway.
 
 ## Privacy and security

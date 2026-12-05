@@ -64,11 +64,77 @@ pub fn build(
         }
     }
 
+    browser_section(&mut out, &places.data_dir);
+
     let _ = writeln!(out, "\n== log (last {LOG_LINES} lines)");
     for line in crate::logging::recent(&crate::logging::dir(&places.data_dir), LOG_LINES) {
         let _ = writeln!(out, "{line}");
     }
     mask_home(&out, home().as_deref())
+}
+
+/// The native host's own lines, shown apart from the log's last lines.
+const HOST_LINES: usize = 60;
+
+/// Which program each browser starts for the extension, and what the
+/// native host logged: "Error when communicating with the native messaging
+/// host" is all a browser says.
+fn browser_section(out: &mut String, data_dir: &Path) {
+    use crate::browser::{self, Registration};
+    let _ = writeln!(out, "\n== browser extension");
+    match browser::this_program() {
+        Ok(exe) => {
+            let _ = writeln!(out, "this program  {}", exe.display());
+        }
+        Err(e) => {
+            let _ = writeln!(out, "this program  unknown: {e}");
+        }
+    }
+    match browser::status(data_dir) {
+        Ok(status) => {
+            let _ = writeln!(
+                out,
+                "extension     {} ({})",
+                status.extension_dir.display(),
+                if status.extension_current {
+                    "this version"
+                } else {
+                    "OUT OF DATE or missing"
+                }
+            );
+            for (name, r) in &status.browsers {
+                let what = match r {
+                    Registration::NoBrowser => continue,
+                    Registration::Absent => "not set up".to_owned(),
+                    Registration::Here => "starts this program".to_owned(),
+                    Registration::Elsewhere(p) if p.exists() => {
+                        format!("starts ANOTHER reelgene: {}", p.display())
+                    }
+                    Registration::Elsewhere(p) => {
+                        format!("starts a program that is GONE: {}", p.display())
+                    }
+                };
+                let _ = writeln!(out, "{name:<13} {what}");
+            }
+        }
+        Err(e) => {
+            let _ = writeln!(out, "cannot read the registrations: {e}");
+        }
+    }
+    // From every day's file, not just the last lines: the window's own
+    // lines soon bury the host's.
+    let host = crate::logging::recent_matching(&crate::logging::dir(data_dir), HOST_LINES, |l| {
+        l.contains(" reelgene::native: ")
+    });
+    let _ = writeln!(out, "\n== native host log (last {HOST_LINES} lines)");
+    if host.is_empty() {
+        // The host logs from 0.1.0-rc.21 on, and every start: none means
+        // no browser started this reelgene, or an older one did.
+        let _ = writeln!(out, "(none: no browser has started this program)");
+    }
+    for line in &host {
+        let _ = writeln!(out, "{line}");
+    }
 }
 
 /// `reelgene-report-20261019-140322.txt` in `dir`.
@@ -140,8 +206,14 @@ mod tests {
         let logs = crate::logging::dir(&p.data_dir);
         std::fs::create_dir_all(&logs).unwrap();
         std::fs::write(
+            logs.join("reelgene-2026-10-18.log"),
+            "2026-10-18 09:00:00 INFO  reelgene::native: started: reelgene 0.1.0\n",
+        )
+        .unwrap();
+        std::fs::write(
             logs.join("reelgene-2026-10-19.log"),
-            "12:00:00 INFO  reelgene::queue: queue started\n",
+            "2026-10-19 11:59:00 WARN  reelgene::native: cannot answer the browser: broken pipe\n\
+             2026-10-19 12:00:00 INFO  reelgene::queue: queue started\n",
         )
         .unwrap();
         let jobs = vec![JobView {
@@ -166,6 +238,21 @@ mod tests {
         assert!(text.contains("[3] 劇  from https://site.example/drama/1?…"));
         assert!(text.contains("#02 Failed: HTTP 404"));
         assert!(text.contains("queue started"), "log lines are included");
+        assert!(
+            text.contains("== browser extension\nthis program  "),
+            "{text}"
+        );
+        let host = text
+            .split("== native host log")
+            .nth(1)
+            .and_then(|s| s.split("\n== ").next())
+            .unwrap();
+        assert!(
+            host.contains("2026-10-18 09:00:00 INFO  reelgene::native: started")
+                && host.contains("2026-10-19 11:59:00 WARN  reelgene::native: cannot answer"),
+            "the host's lines, from every day: {host}"
+        );
+        assert!(!host.contains("queue started"), "{host}");
         std::fs::remove_dir_all(&root).ok();
     }
 
