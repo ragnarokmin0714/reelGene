@@ -299,7 +299,31 @@ without `extraHeaders` and refuses that option, so the scripts test for
 it; both use `globalThis.browser ?? chrome` with promises. A
 message is a native-endian u32 length and JSON, capped at 64 KiB; `hello`
 says whether a reelgene runs, `add` hands the links to it or, with none
-running, queues them as `reelgene add` would. To a running one it sends
+running, keeps them for its window and starts it (Roger, 2026-12-06, my
+recommendation taken over queueing under the page title): `to_name` writes
+one file a link to `<data>/to-name/` (temp name + rename, a per-process
+counter in the name; at most 50, a week old at most, re-checked with
+`handoff::check_link` when read), and `platform::start_apart` starts this
+very program with no arguments, null stdio, its own process group on Unix,
+and on Windows `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP |
+CREATE_BREAKAWAY_FROM_JOB` (again without breakaway when the job refuses
+it) after clearing the inherit flag of the std handles, which are the
+browser's pipes (Windows hands a child every inheritable handle). The
+answer says `waiting` and `starting`, and the popup words them through
+`sent` (sniff.js). The window reads the folder once its hand-off server
+listens and on every `Show` (what a reelgene started while one is starting
+asks), each file once a run (`Desktop::kept_read`), and opens each as a
+Download; the file goes when that naming window closes (`Action::Close`:
+added or cancelled) or, opening none (a series, a failed read), once read.
+A reelgene quit before naming shows it again. A host that finds a reelgene
+holding the lock but not listening yet keeps the links without starting
+another. `REELGENE_NO_START` keeps them and starts nothing: every test's
+`Home` sets it, so no test leaves a window open. The terminal's `run`
+queues kept links as it starts (and `drive` waits for them rather than
+saying "nothing to download"); a program built without the window still
+queues them as `reelgene add` would. Verified on the box under Xvfb: the
+host answered at once and the started window opened the Download window
+on the link; a real Windows run is owed. To a running one it sends
 `handoff::Request::Download` (Roger, 2026-12-05: the popup's Download
 showed nothing and named nothing): the window comes forward (`TrayCmd::Show`,
 which also opens one where none is open), reads the link

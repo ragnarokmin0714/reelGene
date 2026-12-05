@@ -238,8 +238,9 @@ from the folder (or the last video), the file name can be typed over, and a
 video in several qualities offers them, the settings' choice first. Nothing
 is downloaded until **Add to the queue**. The `Referer` and `Origin` the
 browser sent go with it, which servers often check before they hand out a
-video. If reelgene is closed, the link waits in its queue, named after the
-page, until you open it.
+video. If reelgene is closed, the extension starts it, and the same
+**Download** window opens; should it not start, the window opens the next
+time you open reelgene. Nothing is queued before you add it there.
 
 Setting it up, once:
 

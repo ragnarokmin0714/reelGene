@@ -9,6 +9,8 @@
   "openedNote": { "message": "reelgene opened its window: name the video there and press Add to the queue." },
   "queued": { "message": "Queued" },
   "queuedNote": { "message": "reelgene is closed: it downloads this once you open it." },
+  "startingNote": { "message": "reelgene is starting and will open its Download window; if it does not, the window opens the next time you start reelgene." },
+  "waitingNote": { "message": "reelgene is closed: its Download window opens the next time you start it." },
   "empty": { "message": "No video found on this page yet. Start playing it, then look again; if it is still not here, reload the page and play it once more." },
   "open": { "message": "reelgene is open" },
   "closed": { "message": "reelgene is closed" },

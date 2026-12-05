@@ -9,6 +9,8 @@
   "openedNote": { "message": "reelgene 已跳出下載視窗：在那裡取好名字，按「加入佇列」就會下載。" },
   "queued": { "message": "已排入" },
   "queuedNote": { "message": "reelgene 沒有開著：下次開啟時就會下載。" },
+  "startingNote": { "message": "reelgene 正在開啟，稍後會跳出下載視窗；沒有跳出的話，下次打開 reelgene 時會出現。" },
+  "waitingNote": { "message": "reelgene 沒有開著：下次打開 reelgene 時會跳出下載視窗。" },
   "empty": { "message": "這個網頁還沒找到影片。先播放影片，再打開看看；還是沒有的話，重新整理網頁再播一次。" },
   "open": { "message": "reelgene 已開啟" },
   "closed": { "message": "reelgene 未開啟" },

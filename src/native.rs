@@ -4,8 +4,10 @@
 //! with the extension's origin (Chromium) or its manifest's path and the
 //! extension's ID (Firefox) as arguments, writes messages to
 //! stdin and reads the answers from stdout; nothing else may be written
-//! there. Links go to the reelgene that is running, as `reelgene add` would
-//! hand them over, or into the queue for the next time it opens.
+//! there. Links go to the reelgene that is running, which opens its window
+//! to name them; with none running they are kept for that window
+//! (`to_name`) and reelgene is started. A program built without the window
+//! queues them for its next start instead, as `reelgene add` would.
 //!
 //! The browser shows only "Error when communicating with the native
 //! messaging host" when something goes wrong here, so every start, message,
@@ -137,6 +139,12 @@ fn outcome(answer: &Answer, ok: bool) -> String {
     if !ok {
         return "not done".into();
     }
+    if let Some(n) = answer.waiting {
+        return match answer.starting {
+            Some(true) => format!("{n} kept to be named; starting reelgene"),
+            _ => format!("{n} kept to be named when reelgene opens"),
+        };
+    }
     match (answer.running, answer.queued, &answer.measured) {
         (_, _, Some(judged)) => format!("measured {}", judged.len()),
         (Some(true), Some(n), _) => format!("{n} handed to the reelgene open"),
@@ -220,34 +228,80 @@ fn running() -> Result<bool, String> {
 }
 
 async fn add(links: Vec<Given>) -> Result<Answer, String> {
+    let places = Places::detect()?;
+    if running()? {
+        return hand_over(&places, links).await;
+    }
+    if cfg!(feature = "gui") {
+        later(&places, &links, true)
+    } else {
+        queue(links).await
+    }
+}
+
+/// To the reelgene running: its window opens to name them. A window older
+/// than that does not know the request, and reads them as it always did.
+/// One still starting, not listening yet, finds them kept when it is.
+async fn hand_over(places: &Places, links: Vec<Given>) -> Result<Answer, String> {
+    let count = links.len();
+    let endpoint = handoff::endpoint(&places.data_dir)
+        .ok_or("reelgene is running but cannot be reached from here")?;
+    let download = handoff::Request::Download {
+        links: links.clone(),
+    };
+    let mut reply = match handoff::send(&endpoint, &download).await {
+        Ok(reply) => reply,
+        Err(e) if cfg!(feature = "gui") => {
+            log::warn!("cannot reach the reelgene running ({e}): kept for its window");
+            return later(places, &links, false);
+        }
+        Err(e) => return Err(e),
+    };
+    if !reply.ok && reply.error.as_deref() == Some(handoff::NOT_A_REQUEST) {
+        reply = handoff::send(&endpoint, &handoff::request(links)).await?;
+    }
+    match reply {
+        Reply { ok: true, .. } => Ok(Answer {
+            ok: true,
+            running: Some(true),
+            queued: Some(count),
+            ..Answer::default()
+        }),
+        Reply { error, .. } => Err(error.unwrap_or_else(|| "refused".into())),
+    }
+}
+
+/// Kept for the window (`to_name`), which is started when `start` and none
+/// runs. `REELGENE_NO_START` keeps them and starts nothing: the tests, which
+/// must not leave windows open.
+fn later(places: &Places, links: &[Given], start: bool) -> Result<Answer, String> {
+    reelgene_app::to_name::keep(&places.data_dir, links)
+        .map_err(|e| format!("cannot keep the links for reelgene: {e}"))?;
+    let starting = start
+        && std::env::var_os("REELGENE_NO_START").is_none()
+        && std::env::current_exe()
+            .and_then(|exe| reelgene_app::platform::start_apart(&exe))
+            .inspect_err(|e| log::warn!("cannot start reelgene: {e}"))
+            .is_ok();
+    Ok(Answer {
+        ok: true,
+        running: Some(!start),
+        waiting: Some(links.len()),
+        starting: Some(starting),
+        ..Answer::default()
+    })
+}
+
+/// Queued as `reelgene add` would, for the next start: a program built
+/// without the window has nowhere to name them.
+async fn queue(links: Vec<Given>) -> Result<Answer, String> {
     let count = links.len();
     let app = match App::open().await {
         Ok(app) => app,
-        Err(OpenError::Running(data_dir)) => {
-            let endpoint = handoff::endpoint(&data_dir)
-                .ok_or("reelgene is running but cannot be reached from here")?;
-            // Opened in its window to be named; a window older than that
-            // does not know the request, and reads them as it always did.
-            let download = handoff::Request::Download {
-                links: links.clone(),
-            };
-            let mut reply = handoff::send(&endpoint, &download).await?;
-            if !reply.ok && reply.error.as_deref() == Some(handoff::NOT_A_REQUEST) {
-                reply = handoff::send(&endpoint, &handoff::request(links)).await?;
-            }
-            return match reply {
-                Reply { ok: true, .. } => Ok(Answer {
-                    ok: true,
-                    running: Some(true),
-                    queued: Some(count),
-                    ..Answer::default()
-                }),
-                Reply { error, .. } => Err(error.unwrap_or_else(|| "refused".into())),
-            };
-        }
+        // Started meanwhile.
+        Err(OpenError::Running(_)) => return hand_over(&Places::detect()?, links).await,
         Err(e) => return Err(e.into()),
     };
-    // Nobody running: queued as `reelgene add` would, for the next start.
     let engine = app.engine(false).await?;
     let mut result = Ok(());
     for link in links {

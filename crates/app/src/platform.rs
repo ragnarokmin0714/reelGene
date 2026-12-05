@@ -32,6 +32,70 @@ pub fn spawn_detached(mut cmd: Command) {
     }
 }
 
+/// Start `program` on its own, to outlive this process and whatever started
+/// it: the native host starts reelgene's window, and the browser ends the
+/// host soon after its answer (Firefox, and Chrome on Windows, with the job
+/// object it put the host in). None of this process's pipes go with it: the
+/// browser's are its stdin and stdout.
+pub fn start_apart(program: &Path) -> std::io::Result<()> {
+    let mut cmd = Command::new(program);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Its own process group: what the browser sends the host's misses it.
+        cmd.process_group(0);
+        cmd.spawn().map(drop)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        keep_std_handles_here();
+        let apart = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+        cmd.creation_flags(apart | CREATE_BREAKAWAY_FROM_JOB);
+        match cmd.spawn() {
+            Ok(_) => Ok(()),
+            // A job that allows no breakaway refuses the flag: started in it
+            // then, the program may end with it.
+            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
+                cmd.creation_flags(apart);
+                cmd.spawn().map(drop)
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Windows hands a new process every inheritable handle when it gets any,
+/// and the standard ones a browser gave this process are: cleared, so the
+/// browser's pipes stay with the host.
+#[cfg(windows)]
+fn keep_std_handles_here() {
+    use windows_sys::Win32::Foundation::{
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: no pointers; a missing handle (null or invalid) is skipped,
+        // and SetHandleInformation only changes the flag of one we own.
+        #[allow(unsafe_code)]
+        unsafe {
+            let handle = GetStdHandle(which);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
 /// Show a file selected in its folder, or open a folder, in the file manager.
 /// A web page in the default browser.
 pub fn open_url(url: &str) {
@@ -183,6 +247,42 @@ fn output_within(mut cmd: Command, limit: Duration) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The program runs, and on its own: this process does not wait for it.
+    #[test]
+    fn a_program_started_apart_runs_by_itself() {
+        let dir = std::env::temp_dir().join(format!("reelgene-apart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mark = dir.join("ran");
+        #[cfg(unix)]
+        let program = {
+            use std::os::unix::fs::PermissionsExt;
+            let script = dir.join("mark.sh");
+            std::fs::write(
+                &script,
+                format!("#!/bin/sh\nsleep 1\necho ok > '{}'\n", mark.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            script
+        };
+        #[cfg(windows)]
+        let program = {
+            let script = dir.join("mark.cmd");
+            std::fs::write(&script, format!("@echo ok> \"{}\"\r\n", mark.display())).unwrap();
+            script
+        };
+        let started = Instant::now();
+        start_apart(&program).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1), "not waited for");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !mark.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(mark.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn which_ignores_relative_path_entries() {

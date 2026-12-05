@@ -53,6 +53,9 @@ pub(crate) struct ToName {
     pub(crate) found: Discovery,
     /// Best first; empty when there is nothing to choose.
     pub(crate) qualities: Vec<QualityOption>,
+    /// The file it waited in while reelgene was closed (`to_name`), removed
+    /// when this window closes.
+    pub(crate) kept: Option<std::path::PathBuf>,
 }
 
 pub(crate) struct PasteForm {
@@ -207,6 +210,13 @@ impl PasteForm {
     /// Back to what it was opened with, when the window closes meanwhile.
     pub(crate) fn into_link(self) -> Option<Box<ToName>> {
         self.link.map(|(link, _)| link)
+    }
+
+    /// The file the video waited in while reelgene was closed, if it did.
+    pub(crate) fn kept(&self) -> Option<&std::path::Path> {
+        self.link
+            .as_ref()
+            .and_then(|(link, _)| link.kept.as_deref())
     }
 
     /// Opened for a video the extension sent, not for a playlist's text.

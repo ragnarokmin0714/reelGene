@@ -258,6 +258,17 @@ export function offerMessage(token, title, links) {
   };
 }
 
+/// What the popup says once reelgene took a link (`add`'s answer): the
+/// button's word and the note under it. reelgene's window names the video
+/// first, open now, starting for it, or the next time it opens; a program
+/// built without the window (or older than this) queues it instead.
+export function sent(reply) {
+  if (reply.waiting !== undefined) {
+    return ["added", reply.starting || reply.running ? "startingNote" : "waitingNote"];
+  }
+  return reply.running ? ["added", "openedNote"] : ["queued", "queuedNote"];
+}
+
 // reelgene's version as the manifest spells it (`browser::extension_version`):
 // a release candidate's number fourth, any other suffix dropped. The popup
 // compares it with its own, to tell an extension left unreloaded after

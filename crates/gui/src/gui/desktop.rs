@@ -127,6 +127,9 @@ pub(crate) struct Desktop {
     reading: AtomicUsize,
     /// Pages opened in the browser for the extension to look at.
     awaiting: Mutex<reelgene_app::awaiting::Awaiting>,
+    /// Links kept while reelgene was closed (`to_name`) read this run, so
+    /// reading the folder again opens no second window for one.
+    kept_read: Mutex<HashSet<PathBuf>>,
     running: AtomicBool,
     /// Outside the download hours, as the engine last said.
     held: AtomicBool,
@@ -189,6 +192,7 @@ impl Desktop {
             sound: Mutex::new(sound),
             reading: AtomicUsize::new(0),
             awaiting: Mutex::default(),
+            kept_read: Mutex::default(),
             running: AtomicBool::new(running),
             held: AtomicBool::new(false),
             closed_to_tray: AtomicBool::new(false),
@@ -547,8 +551,13 @@ impl Desktop {
     pub fn handoff(self: &Arc<Self>) -> handoff::Handler {
         let (show, weak) = (self.tray_sender(), Arc::downgrade(self));
         Arc::new(move |request| match request {
+            // Also what a reelgene the extension started asks of one that
+            // was starting already: the links it kept are read here.
             Valid::Show => {
                 show(TrayCmd::Show);
+                if let Some(me) = weak.upgrade() {
+                    me.read_kept();
+                }
                 Reply::ok()
             }
             Valid::Add(links) => match weak.upgrade() {
@@ -563,7 +572,9 @@ impl Desktop {
             Valid::Download(links) => match weak.upgrade() {
                 Some(me) => {
                     show(TrayCmd::Show);
-                    links.into_iter().for_each(|link| me.read_link(link, true));
+                    links
+                        .into_iter()
+                        .for_each(|link| me.read_link(link, true, None));
                     Reply::ok()
                 }
                 None => Reply::refused("it is closing"),
@@ -673,75 +684,128 @@ impl Desktop {
 
     /// A handed-over link may bring its name and the headers it needs.
     pub(crate) fn read_as(self: &Arc<Self>, link: handoff::Link) {
-        self.read_link(link, false);
+        self.read_link(link, false, None);
+    }
+
+    /// The links the extension sent while reelgene was closed
+    /// (`to_name`), each opened in the window to be named, as one sent now
+    /// is. Each file goes when its naming window closes; one that opens no
+    /// naming window (a series, a link that cannot be read) goes once read,
+    /// what came of it shown in the window.
+    pub fn read_kept(self: &Arc<Self>) {
+        let kept = reelgene_app::to_name::waiting(&self.places.data_dir);
+        let new: Vec<_> = {
+            let mut read = lock(&self.kept_read);
+            kept.into_iter()
+                .filter(|(file, _)| read.insert(file.clone()))
+                .collect()
+        };
+        if new.is_empty() {
+            return;
+        }
+        log::info!(
+            "{} link(s) the extension sent while reelgene was closed",
+            new.len()
+        );
+        let _ = self.tray_tx.send(TrayCmd::Show);
+        // One after another, so their windows open in the order sent and
+        // each counts on from the one before.
+        self.reading.fetch_add(new.len(), Ordering::Relaxed);
+        let me = Arc::clone(self);
+        self.rt.spawn(async move {
+            for (file, link) in new {
+                me.read_now(link, true, Some(file)).await;
+            }
+        });
     }
 
     /// `name_first`: a single video goes to the window to be named (the
     /// extension's Download), with the page's title to start from, rather
-    /// than straight into the queue.
-    pub(crate) fn read_link(self: &Arc<Self>, link: handoff::Link, name_first: bool) {
+    /// than straight into the queue. `kept`: the file it was kept in while
+    /// reelgene was closed (`read_kept`).
+    pub(crate) fn read_link(
+        self: &Arc<Self>,
+        link: handoff::Link,
+        name_first: bool,
+        kept: Option<PathBuf>,
+    ) {
         self.reading.fetch_add(1, Ordering::Relaxed);
         let me = Arc::clone(self);
+        self.rt
+            .spawn(async move { me.read_now(link, name_first, kept).await });
+    }
+
+    /// `read_link`'s work, its count in `reading` already taken.
+    async fn read_now(
+        self: &Arc<Self>,
+        link: handoff::Link,
+        name_first: bool,
+        kept: Option<PathBuf>,
+    ) {
         let settings = self.settings();
-        self.rt.spawn(async move {
-            let url = link.url;
-            let msg = match me.engine.discover(&url, None).await {
-                Ok(mut d) if name_first && d.found.episodes.len() == 1 => {
-                    d.give_headers(&link.headers);
-                    // All of them: the window offers the choice.
-                    let qualities = me.engine.qualities(&url, &d).await.unwrap_or_default();
-                    Msg::ToName(Box::new(super::paste::ToName {
-                        url,
-                        page_title: link.title,
-                        found: d,
-                        qualities,
-                    }))
-                }
-                Ok(mut d) => {
-                    d.give_headers(&link.headers);
-                    if let Some(title) = link.title {
-                        d.found.retitle(title);
-                    }
-                    // Looked up either way, to tell which quality it gets and
-                    // how big; a failed look is no reason to stop.
-                    let mut qualities = me.engine.qualities(&url, &d).await.unwrap_or_default();
-                    let choose = settings.ask_quality && qualities.len() > 1;
-                    if !choose {
-                        // Only the one the settings get: told, not asked.
-                        let chosen = reelgene_core::engine::choose(&qualities, settings.quality());
-                        qualities = chosen.cloned().into_iter().collect();
-                    }
-                    if d.found.episodes.len() == 1 && !choose {
-                        let mut job = job(&settings, &me.places, url.clone(), d);
-                        job.note = qualities.first().map(|q| q.note()).unwrap_or_default();
-                        me.added(url, job).await
-                    } else {
-                        Msg::Discovered {
-                            url,
-                            result: Ok(Box::new((d, qualities))),
-                        }
-                    }
-                }
-                // A page's player may build its playlist's link in scripts,
-                // which only a browser runs; no route gets past DRM.
-                Err(e)
-                    if detect::classify(&url) == LinkKind::Page
-                        && !matches!(e, reelgene_core::error::Error::Drm(_)) =>
-                {
-                    Msg::NoVideo {
-                        url,
-                        error: e.to_string(),
-                    }
-                }
-                Err(e) => Msg::Discovered {
+        let url = link.url;
+        let msg = match self.engine.discover(&url, None).await {
+            Ok(mut d) if name_first && d.found.episodes.len() == 1 => {
+                d.give_headers(&link.headers);
+                // All of them: the window offers the choice.
+                let qualities = self.engine.qualities(&url, &d).await.unwrap_or_default();
+                Msg::ToName(Box::new(super::paste::ToName {
                     url,
-                    result: Err(e.to_string()),
-                },
-            };
-            me.reading.fetch_sub(1, Ordering::Relaxed);
-            let _ = me.tx.send(msg);
-            me.wake();
-        });
+                    page_title: link.title,
+                    found: d,
+                    qualities,
+                    kept: kept.clone(),
+                }))
+            }
+            Ok(mut d) => {
+                d.give_headers(&link.headers);
+                if let Some(title) = link.title {
+                    d.found.retitle(title);
+                }
+                // Looked up either way, to tell which quality it gets and
+                // how big; a failed look is no reason to stop.
+                let mut qualities = self.engine.qualities(&url, &d).await.unwrap_or_default();
+                let choose = settings.ask_quality && qualities.len() > 1;
+                if !choose {
+                    // Only the one the settings get: told, not asked.
+                    let chosen = reelgene_core::engine::choose(&qualities, settings.quality());
+                    qualities = chosen.cloned().into_iter().collect();
+                }
+                if d.found.episodes.len() == 1 && !choose {
+                    let mut job = job(&settings, &self.places, url.clone(), d);
+                    job.note = qualities.first().map(|q| q.note()).unwrap_or_default();
+                    self.added(url, job).await
+                } else {
+                    Msg::Discovered {
+                        url,
+                        result: Ok(Box::new((d, qualities))),
+                    }
+                }
+            }
+            // A page's player may build its playlist's link in scripts,
+            // which only a browser runs; no route gets past DRM.
+            Err(e)
+                if detect::classify(&url) == LinkKind::Page
+                    && !matches!(e, reelgene_core::error::Error::Drm(_)) =>
+            {
+                Msg::NoVideo {
+                    url,
+                    error: e.to_string(),
+                }
+            }
+            Err(e) => Msg::Discovered {
+                url,
+                result: Err(e.to_string()),
+            },
+        };
+        if !matches!(msg, Msg::ToName(_))
+            && let Some(file) = &kept
+        {
+            reelgene_app::to_name::done(file);
+        }
+        self.reading.fetch_sub(1, Ordering::Relaxed);
+        let _ = self.tx.send(msg);
+        self.wake();
     }
 
     pub fn add(self: &Arc<Self>, job: NewJob) {

@@ -878,12 +878,20 @@ pub struct Answer {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<&'static str>,
-    /// A reelgene was running (and took the links), or not (they were queued
-    /// for the next time it opens).
+    /// A reelgene was running (and took the links), or not (they were kept
+    /// for its window, or queued where it has none).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
+    /// Links queued: in a terminal's reelgene, or for its next start in a
+    /// program built without the window.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queued: Option<usize>,
+    /// Links kept to be named when the window opens (`to_name`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<usize>,
+    /// The window was started for them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starting: Option<bool>,
     /// Answers `measure`, one for each link, in order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub measured: Option<Vec<Judged>>,

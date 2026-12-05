@@ -656,6 +656,13 @@ impl Gui {
                 self.dialog = Some(dialog);
             }
             Action::Close => {
+                // Added or cancelled: a video kept while reelgene was closed
+                // waits no more.
+                if let Some(Dialog::Paste(form)) = &self.dialog
+                    && let Some(file) = form.kept()
+                {
+                    reelgene_app::to_name::done(file);
+                }
                 self.dialog = None;
                 self.next_pick();
             }
@@ -1082,6 +1089,9 @@ pub fn run(rt: tokio::runtime::Runtime) -> ExitCode {
         }
         None => log::warn!("a second reelgene cannot hand its links to this one: path too long"),
     }
+    // Once listening: a link kept after this read reaches the window through
+    // the reelgene started for it, which asks this one to come forward.
+    desktop.read_kept();
     // Created here, on the thread that runs the window: Windows delivers the
     // tray's clicks through that thread's message loop.
     let t = text::pick(app.settings.language.as_deref());

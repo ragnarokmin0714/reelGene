@@ -12,6 +12,7 @@ import {
   extensionVersion,
   fitting,
   HOST,
+  sent,
 } from "./sniff.js";
 
 // Firefox's `browser` returns promises everywhere; Chrome's `chrome` does in
@@ -101,9 +102,9 @@ function row(link, judged) {
     });
     if (reply.ok) {
       button.className = "done";
-      button.textContent = t(reply.running ? "added" : "queued");
-      // A running reelgene opens its window to name the video first.
-      note.textContent = t(reply.running ? "openedNote" : "queuedNote");
+      const [label, said] = sent(reply);
+      button.textContent = t(label);
+      note.textContent = t(said);
       note.hidden = false;
     } else {
       button.disabled = false;

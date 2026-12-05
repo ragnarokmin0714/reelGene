@@ -83,7 +83,9 @@ impl Home {
         cmd.args(args)
             .env("REELGENE_HOME", &self.0)
             // No ffmpeg from the machine running the tests: the output is .ts.
-            .env("PATH", "");
+            .env("PATH", "")
+            // The native host keeps links for the window but opens none.
+            .env("REELGENE_NO_START", "1");
         cmd
     }
 
@@ -649,26 +651,31 @@ fn the_extension_queues_links_with_the_referer_they_need() {
     assert!(out.status.success(), "{}", text(&out));
     assert_eq!(answers[0]["ok"], true, "{answers:?}");
     assert_eq!(answers[0]["running"], false);
+    // Kept for the window to name, which would be started now.
     assert_eq!(
         answers[1],
-        json!({ "ok": true, "running": false, "queued": 1 })
+        json!({ "ok": true, "running": false, "waiting": 1, "starting": false })
     );
+    let kept = reelgene_app::to_name::waiting(home.path());
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].1.title.as_deref(), Some("A Page"));
     // What the browser cannot show is in the log, the link's secret not.
     let log = home.log();
     assert!(log.contains("started by the browser as "), "{log}");
     assert!(log.contains("hello: reelgene is not open"), "{log}");
     assert!(
         log.contains(&format!(
-            "add 1 link ({base}/referer/ep01/index.m3u8?…): 1 queued for the next start"
+            "add 1 link ({base}/referer/ep01/index.m3u8?…): 1 kept to be named when reelgene opens"
         )),
         "{log}"
     );
     assert!(!log.contains("sig=abc"), "{log}");
 
-    // Queued for the next start, under the page's title; the download only
-    // works because the Referer was kept with the job.
+    // The terminal has nowhere to name it: `run` queues it under the page's
+    // title. The download only works because the Referer was kept with it.
     let out = home.run(&["run"]);
     assert!(out.status.success(), "{}", text(&out));
+    assert!(reelgene_app::to_name::waiting(home.path()).is_empty());
     let file = home.path().join("downloads").join("A Page.ts");
     assert_eq!(
         std::fs::read(&file).unwrap(),
@@ -833,7 +840,7 @@ fn the_shipped_program_answers_the_browser() {
     let added = ask(json!({ "v": 1, "cmd": "add", "links": [link] }));
     assert_eq!(
         added,
-        json!({ "ok": true, "running": false, "queued": 1 }),
+        json!({ "ok": true, "running": false, "waiting": 1, "starting": false }),
         "{added}"
     );
 
@@ -843,7 +850,10 @@ fn the_shipped_program_answers_the_browser() {
         4,
         "{log}"
     );
-    assert!(log.contains(": 1 queued for the next start"), "{log}");
+    assert!(
+        log.contains(": 1 kept to be named when reelgene opens"),
+        "{log}"
+    );
     assert!(!log.contains("sig=abc"), "{log}");
 }
 

@@ -1886,6 +1886,7 @@ mod screens {
                 },
             },
             qualities: vec![option(1080, 412), option(720, 236), option(480, 118)],
+            kept: None,
         };
         let form = super::super::paste::PasteForm::for_link(g.t, link, None, &g.settings);
         g.dialog = Some(super::super::Dialog::Paste(Box::new(form)));
@@ -2326,6 +2327,54 @@ fn the_extensions_download_opens_a_window_to_name_the_video() {
     );
 }
 
+/// Sent while reelgene was closed (the native host kept it and started
+/// reelgene): the window opens on it as on one sent now, the file goes once
+/// that window closes, and reading the folder again opens no second one.
+#[test]
+fn a_video_sent_while_closed_opens_its_naming_window_when_reelgene_starts() {
+    use reelgene_app::handoff::{Given, Valid};
+    use reelgene_app::to_name;
+    let env = env("kept");
+    let d = desktop(&env, english(), false);
+    let url = format!("{}/multi/master.m3u8", env.base);
+    let sent = |title: &str| Given {
+        url: url.clone(),
+        title: Some(title.into()),
+        headers: vec![("Referer".into(), "https://site.example/watch".into())],
+    };
+    to_name::keep(
+        &env.dir,
+        &[sent("《My Show》第7集"), sent("《My Show》第8集")],
+    )
+    .unwrap();
+    d.read_kept();
+    let mut h = open(Arc::clone(&d));
+    until(&mut h, "the naming window", |h| {
+        h.query_by_label(EN.download_title).is_some()
+    });
+    assert_eq!(field_value(&h, EN.paste_episode_help), "7");
+    // Asked to come forward again (a reelgene started for a later link):
+    // nothing read twice.
+    assert!(d.handoff()(Valid::Show).ok);
+    settle(&mut h);
+    assert_eq!(to_name::waiting(&env.dir).len(), 2, "kept until named");
+
+    h.get_by_label(EN.paste_add).click();
+    settle(&mut h);
+    until(&mut h, "the second naming window", |h| {
+        h.query_by_label(EN.download_title).is_some()
+    });
+    assert_eq!(field_value(&h, EN.paste_episode_help), "8");
+    assert_eq!(to_name::waiting(&env.dir).len(), 1);
+    h.get_by_label(EN.cancel).click();
+    settle(&mut h);
+    assert!(h.query_by_label(EN.download_title).is_none(), "no third");
+    assert!(to_name::waiting(&env.dir).is_empty());
+    let jobs = env.rt.block_on(env.engine.snapshot()).unwrap();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(jobs[0].title, "My Show-7");
+}
+
 #[test]
 fn a_page_title_without_an_episode_goes_on_with_the_last_video() {
     use super::paste::{Last, PasteForm, ToName};
@@ -2341,6 +2390,7 @@ fn a_page_title_without_an_episode_goes_on_with_the_last_video() {
             },
         },
         qualities: Vec::new(),
+        kept: None,
     };
     let last = Last {
         title: "My Show".into(),

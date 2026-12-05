@@ -401,8 +401,23 @@ fn take_handed(app: &App, engine: &Engine) -> Option<Handed> {
             Reply::ok()
         }
     });
-    match handoff::serve(&tokio::runtime::Handle::current(), &endpoint, handler) {
-        Ok(()) => Some(Handed { results, reading }),
+    let serve = handoff::serve(
+        &tokio::runtime::Handle::current(),
+        &endpoint,
+        Arc::clone(&handler),
+    );
+    match serve {
+        Ok(()) => {
+            // Links the extension sent while nothing ran, kept for a window
+            // to name (`to_name`): queued as they are, as one sent now is.
+            let waiting = reelgene_app::to_name::waiting(&app.places.data_dir);
+            if !waiting.is_empty() {
+                let (files, links): (Vec<_>, Vec<_>) = waiting.into_iter().unzip();
+                handler(Valid::Download(links));
+                files.iter().for_each(|f| reelgene_app::to_name::done(f));
+            }
+            Some(Handed { results, reading })
+        }
         Err(e) => {
             log::warn!("cannot take links from other reelgene commands: {e}");
             None
@@ -547,8 +562,14 @@ async fn drive(engine: &Engine, mut handed: Option<Handed>) -> Result<ExitCode, 
     for job in snapshot(engine).await? {
         remember(&mut names, &mut states, &job);
     }
+    let reading = |h: &Option<Handed>| {
+        h.as_ref()
+            .is_some_and(|h| h.reading.load(Ordering::SeqCst) > 0)
+    };
     let pending = states.values().filter(|s| is_pending(s)).count();
-    if pending == 0 {
+    // Links handed over as it started (ones kept while nothing ran) are
+    // still being read: their jobs are coming.
+    if pending == 0 && !reading(&handed) {
         let stuck = states
             .values()
             .any(|s| matches!(s, Status::Failed { .. } | Status::Paused));
@@ -570,10 +591,6 @@ async fn drive(engine: &Engine, mut handed: Option<Handed>) -> Result<ExitCode, 
     };
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let mut ctrl_c = std::pin::pin!(tokio::signal::ctrl_c());
-    let reading = |h: &Option<Handed>| {
-        h.as_ref()
-            .is_some_and(|h| h.reading.load(Ordering::SeqCst) > 0)
-    };
     loop {
         tokio::select! {
             event = events.recv() => match event {

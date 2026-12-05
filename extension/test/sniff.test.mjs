@@ -20,6 +20,7 @@ import {
   originHeaders,
   pageOf,
   remember,
+  sent,
   sizeOf,
   withoutFrame,
 } from "../sniff.js";
@@ -196,4 +197,13 @@ test("the extension's version is reelgene's, in numbers", () => {
   ]) {
     assert.equal(extensionVersion(program), extension, program);
   }
+});
+
+test("what the popup says once reelgene took a link", () => {
+  assert.deepEqual(sent({ ok: true, running: true, queued: 1 }), ["added", "openedNote"]);
+  assert.deepEqual(sent({ ok: true, running: false, waiting: 1, starting: true }), ["added", "startingNote"]);
+  assert.deepEqual(sent({ ok: true, running: false, waiting: 1, starting: false }), ["added", "waitingNote"]);
+  // Running but not listening yet: kept for its window, which is starting.
+  assert.deepEqual(sent({ ok: true, running: true, waiting: 1, starting: false }), ["added", "startingNote"]);
+  assert.deepEqual(sent({ ok: true, running: false, queued: 1 }), ["queued", "queuedNote"]);
 });
