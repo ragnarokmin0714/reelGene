@@ -277,7 +277,10 @@ Windows exe it is about to publish (`REELGENE_SHIPPED`; a release build is
 a GUI program there, the tests' debug build is not), one process a
 message, as Chrome does: through cmd.exe by the path its manifest would
 name (`as_chrome_starts`, which every host test on Windows CI uses), and
-once directly; a failure stops the release. That path is
+once directly; a failure stops the release. Every push runs it too,
+against the tests' own build: run only on tags, it went stale unseen and
+stopped rc.25 and rc.26 (its measured link broke `may_measure`'s rule).
+That path is
 `browser::program_path`: canonical, so copies compare equal, but never the
 verbatim `\\?\C:\…` form `canonicalize` returns on Windows, which cmd.exe
 cannot start: up to rc.22 it took the pipes, failed, and Chrome said only

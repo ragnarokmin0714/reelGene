@@ -794,24 +794,32 @@ fn only_our_extension_is_answered() {
 
 /// The program as released, run as Chrome runs a host (`as_chrome_starts`:
 /// through cmd.exe on Windows, by the path its manifest would name) and
-/// once directly, one process for each message. Only when
-/// `REELGENE_SHIPPED` names the file (the release workflow sets it): on
-/// Windows a release build is a GUI program, which the debug build the
-/// other tests start is not.
+/// once directly, one process for each message: the file
+/// `REELGENE_SHIPPED` names (the release workflow sets it; on Windows a
+/// release build is a GUI program, which the debug build the other tests
+/// start is not), else the one built for the tests, so that a change the
+/// test no longer fits fails on every push, not only when a tag is
+/// released (rc.25 and rc.26 failed so).
 #[test]
 fn the_shipped_program_answers_the_browser() {
     use serde_json::json;
-    let Some(program) = std::env::var_os("REELGENE_SHIPPED").map(PathBuf::from) else {
-        return;
-    };
+    let program = std::env::var_os("REELGENE_SHIPPED").map_or_else(
+        || PathBuf::from(env!("CARGO_BIN_EXE_reelgene")),
+        PathBuf::from,
+    );
     let base = serve(HashMap::from([
         ("/referer/ep01/index.m3u8", playlist()),
         ("/referer/ep01/seg000.ts", b"guarded-".to_vec()),
         ("/referer/ep01/seg001.ts", b"video".to_vec()),
+        ("/show/ep01/index.m3u8", playlist()),
     ]));
     let home = Home::new("shipped");
     let url = format!("{base}/referer/ep01/index.m3u8?sig=abc");
     let link = json!({ "url": url, "title": "A Page", "referer": "https://site.example/watch" });
+    // Measured from a page on the same server: a public page's link into
+    // this machine is not measured unasked (`browser::may_measure`).
+    let nearby =
+        json!({ "url": format!("{base}/show/ep01/index.m3u8"), "referer": format!("{base}/w") });
     let ask = |message: serde_json::Value| {
         let (out, answers) = as_chrome_starts(&home, &program, EXTENSION, &[message]);
         assert!(out.status.success(), "{}", text(&out));
@@ -834,7 +842,7 @@ fn the_shipped_program_answers_the_browser() {
     if let Ok(version) = std::env::var("REELGENE_VERSION") {
         assert_eq!(hello["version"], version.as_str(), "{hello}");
     }
-    let measured = ask(json!({ "v": 1, "cmd": "measure", "links": [link] }));
+    let measured = ask(json!({ "v": 1, "cmd": "measure", "links": [nearby] }));
     assert_eq!(measured["ok"], true, "{measured}");
     assert_eq!(measured["measured"][0]["verdict"], "video", "{measured}");
     let added = ask(json!({ "v": 1, "cmd": "add", "links": [link] }));
