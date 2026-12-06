@@ -956,6 +956,8 @@ fn an_unusable_proxy_cannot_be_saved() {
     );
 }
 
+/// Its unit shows before anything is typed, switched off too (Roger,
+/// 2026-12-06: "No limit" alone said nothing of MB/s).
 #[test]
 fn a_speed_limit_is_typed_in_mb_and_kept_in_kb() {
     let env = env("limit");
@@ -972,7 +974,13 @@ fn a_speed_limit_is_typed_in_mb_and_kept_in_kb() {
             .value()
             .unwrap_or_default()
     };
-    assert_eq!(value(&h), EN.no_limit, "the words, not a zero");
+    assert_eq!(value(&h), "5.0 MB/s", "off, with its unit");
+    let switch = |h: &Harness<'static, State>| {
+        h.get_by_role_and_label(Role::CheckBox, EN.speed_limit)
+            .click();
+    };
+    switch(&h);
+    settle(&mut h);
     // As a screen reader sets it: dragging and typing end in the same value.
     h.get_by_role_and_label(Role::SpinButton, EN.speed_limit)
         .set_value_accesskit(2.5);
@@ -981,6 +989,18 @@ fn a_speed_limit_is_typed_in_mb_and_kept_in_kb() {
     h.get_by_label(EN.save).click();
     settle(&mut h);
     assert_eq!(h.state_mut().gui().settings.speed_limit, 2500);
+
+    // Opened again it shows the limit saved; switched off, it saves none.
+    h.get_by_label(EN.settings).click();
+    settle(&mut h);
+    h.get_by_label(EN.section_connections).click();
+    settle(&mut h);
+    assert_eq!(value(&h), "2.5 MB/s");
+    switch(&h);
+    settle(&mut h);
+    h.get_by_label(EN.save).click();
+    settle(&mut h);
+    assert_eq!(h.state_mut().gui().settings.speed_limit, 0);
 }
 
 #[test]
@@ -2134,6 +2154,7 @@ mod screens {
         use super::super::dialogs::Tab;
         for (name, theme, lang, tab) in [
             ("settings-connections", Light, "en", Tab::Connections),
+            ("settings-connections-zh", Dark, "zh-TW", Tab::Connections),
             ("settings-look", Dark, "zh-TW", Tab::Look),
             ("settings-behaviour", Dark, "en", Tab::Behaviour),
             ("settings-tools", Dark, "zh-TW", Tab::Tools),

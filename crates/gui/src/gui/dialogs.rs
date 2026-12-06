@@ -284,6 +284,10 @@ pub(crate) struct SettingsForm {
     proxy: String,
     /// MB/s, as speeds are shown; stored in KB/s.
     limit_mb: f64,
+    /// The speed limit is on: off is stored as 0, which used to be shown
+    /// as words alone, with no unit to see before typing one (Roger,
+    /// 2026-12-06).
+    limited: bool,
     quiet: bool,
     scheduled: bool,
     paced: bool,
@@ -365,7 +369,11 @@ impl SettingsForm {
             yt_dlp: own(&settings.yt_dlp, "yt-dlp"),
             yt_dlp_key: text(&settings.yt_dlp_key),
             yt_source: settings.yt_dlp_source.clone().unwrap_or_default(),
-            limit_mb: settings.speed_limit as f64 / 1000.0,
+            limit_mb: match settings.speed_limit {
+                0 => LIMIT_MB,
+                kb => kb as f64 / 1000.0,
+            },
+            limited: settings.speed_limit > 0,
             proxy: Some(settings.proxy.clone())
                 .filter(|p| p != "system")
                 .unwrap_or_default(),
@@ -473,7 +481,11 @@ impl SettingsForm {
             yt_dlp: tools.own(path(&self.yt_dlp).as_deref(), "yt-dlp"),
             yt_dlp_key: path(&self.yt_dlp_key),
             yt_dlp_source: Some(self.yt_source.trim().to_owned()).filter(|s| !s.is_empty()),
-            speed_limit: (self.limit_mb * 1000.0).round() as u64,
+            speed_limit: if self.limited {
+                (self.limit_mb * 1000.0).round() as u64
+            } else {
+                0
+            },
             proxy: match self.proxy.trim() {
                 "" => "system".to_owned(),
                 p => p.to_owned(),
@@ -907,28 +919,35 @@ fn settings_ui(
                         &mut form.s.schedule,
                         HOURS,
                     );
-                    span_row(ui, t, t.pace, &mut form.paced, &mut form.s.pace, SECONDS)
-                        .on_hover_text(t.pace_help);
-                    let label = ui.label(t.speed_limit).id;
-                    let no_limit = t.no_limit;
-                    ui.add(
-                        egui::DragValue::new(&mut form.limit_mb)
-                            .range(0.0..=1000.0)
-                            .speed(0.1)
-                            .max_decimals(1)
-                            .custom_formatter(move |v, _| {
-                                if v <= 0.0 {
-                                    no_limit.to_owned()
-                                } else {
-                                    format!("{v:.1} MB/s")
-                                }
-                            })
-                            .custom_parser(|s| {
-                                let s = s.trim().trim_end_matches("MB/s").trim();
-                                s.parse().ok().or_else(|| s.is_empty().then_some(0.0))
-                            }),
+                    span_row(
+                        ui,
+                        t,
+                        t.pace,
+                        &mut form.paced,
+                        &mut form.s.pace,
+                        (SECONDS, t.seconds),
                     )
-                    .labelled_by(label);
+                    .on_hover_text(t.pace_help);
+                    let label = ui.label(t.speed_limit).id;
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut form.limited, t.on)
+                            .labelled_by(label)
+                            .on_hover_text(t.speed_limit_help);
+                        // The unit always shows, switched off too.
+                        ui.add_enabled(
+                            form.limited,
+                            egui::DragValue::new(&mut form.limit_mb)
+                                .range(0.1..=1000.0)
+                                .speed(0.1)
+                                .max_decimals(1)
+                                .custom_formatter(|v, _| format!("{v:.1} MB/s"))
+                                .custom_parser(|s| {
+                                    s.trim().trim_end_matches("MB/s").trim().parse().ok()
+                                }),
+                        )
+                        .labelled_by(label)
+                        .on_hover_text(t.speed_limit_help);
+                    });
                     ui.end_row();
                     let label = ui.label(t.proxy).id;
                     ui.vertical(|ui| {
@@ -1641,8 +1660,11 @@ fn carries_tools(from: &Path, to: &Path) -> bool {
 
 /// Clock hours, 0:00 to 23:00.
 const HOURS: (u8, &str) = (23, ":00");
-/// Seconds, up to two minutes.
-const SECONDS: (u8, &str) = (120, " s");
+/// Seconds, up to two minutes; the unit is the language's (`Text::seconds`).
+const SECONDS: u8 = 120;
+/// The speed limit offered when it is switched on: a tenth of a 100 Mbps
+/// line or so.
+const LIMIT_MB: f64 = 5.0;
 
 /// A grid row: a switch and a span `from`–`to`, in `unit` (its largest value
 /// and suffix). Returns the label's response, for a tooltip.
