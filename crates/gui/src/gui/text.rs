@@ -270,6 +270,7 @@ pub struct Text {
     /// A browser that starts another copy of reelgene, and its path.
     pub browser_other: fn(&str, &str) -> String,
     pub browser_other_start: fn(&str, &str) -> String,
+    pub browser_moved: fn(&str) -> String,
     pub browser_set_up: &'static str,
     pub browser_set_up_again: &'static str,
     pub browser_open_folder: &'static str,
@@ -657,6 +658,11 @@ pub static EN: Text = Text {
             "{name}'s extension starts another reelgene, not this one: {path}. Settings → Browser → Set up again makes it start this one."
         )
     },
+    browser_moved: |dir| {
+        format!(
+            "reelgene moved, and the browser now starts it from here. Its extension's folder moved too: on the browser's Extensions page, remove reelgene and “Load unpacked” this folder again: {dir} (Settings → Browser opens it)."
+        )
+    },
     browser_set_up: "Set up",
     browser_set_up_again: "Set up again",
     browser_open_folder: "Open extension folder",
@@ -1042,6 +1048,11 @@ pub static ZH_TW: Text = Text {
     browser_other_start: |name, path| {
         format!(
             "{name} 的外掛啟動的是另一個 reelgene，不是這一個：{path}。到 設定 → 瀏覽器 按「重新設定」就會改成這一個。"
+        )
+    },
+    browser_moved: |dir| {
+        format!(
+            "reelgene 搬家了，瀏覽器已改從這裡啟動它。擴充功能的資料夾也跟著搬了：請到瀏覽器的擴充功能頁移除 reelgene，再用「載入未封裝項目」重新選這個資料夾：{dir}（設定 → 瀏覽器 可以打開它）。"
         )
     },
     browser_set_up: "設定",

@@ -373,7 +373,19 @@ native messaging host not found." for a manifest naming a program that
 is gone (checked in a real browser), shown as *reelgene not found* with
 the moving hint first, and "Native host has exited." / "Failed to
 start…" as *reelgene did not start*; neither points at the log, which a
-host that never ran did not write. The
+host that never ran did not write. *Not found* also shows where reelgene
+was last started from (`hello`'s `program`, kept in the browser's
+`storage.local`; `folderOf`) and says to search for it. Roger asked for a
+way to pick the program from the popup (2026-12-06): no extension can, as
+a file input gives no path and the registration is out of its reach; only
+reelgene opened from its new place mends it. On Windows the key names a
+host file in the data folder, which a portable copy carries along: such a
+key reads `Lost` and is pointed here like a gone program (up to rc.27 it
+read as not set up, and nothing mended it). When the program came from a
+place that is gone and the extension's folder is inside its own folder,
+the folder the browser loaded went too: `refresh` returns `reload_from`
+and the window says to load the extension again from there
+(`Msg::BrowserMoved`). The
 problem report has a *browser extension* section (this program, the
 extension folder, each browser's registration) and the native host's
 lines from every day's log (`logging::recent_matching`).

@@ -8,6 +8,7 @@ import {
   clock,
   extensionVersion,
   fitting,
+  folderOf,
   hostTrouble,
   keyOf,
   MAX_OFFER_LINKS,
@@ -215,4 +216,12 @@ test("a reelgene the browser cannot find or start is told apart", () => {
   assert.equal(hostTrouble("Failed to start native messaging host."), "unstarted");
   assert.equal(hostTrouble("Native host has exited."), "unstarted");
   assert.equal(hostTrouble("Error when communicating with the native messaging host."), null);
+});
+
+test("where reelgene was is told by its folder", () => {
+  assert.equal(folderOf("C:\\Users\\r\\Apps\\reelgene\\reelgene.exe"), "C:\\Users\\r\\Apps\\reelgene");
+  assert.equal(folderOf("/home/r/apps/reelgene/reelgene"), "/home/r/apps/reelgene");
+  assert.equal(folderOf("D:\\reelgene.exe"), "D:\\");
+  assert.equal(folderOf("/reelgene"), "/");
+  assert.equal(folderOf("reelgene"), "reelgene");
 });

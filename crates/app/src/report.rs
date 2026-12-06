@@ -120,6 +120,11 @@ fn browser_section(out: &mut String, data_dir: &Path) {
                     Registration::Elsewhere(p) => {
                         format!("starts a program that is GONE: {}", p.display())
                     }
+                    Registration::Lost(f) => format!(
+                        "names a host file that is GONE (a moved portable folder; \
+                         pointed here at the window's next start): {}",
+                        f.display()
+                    ),
                 };
                 let _ = writeln!(out, "{name:<13} {what}");
             }

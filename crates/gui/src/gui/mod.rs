@@ -45,6 +45,9 @@ const TOAST_SECS: f64 = 5.0;
 pub(crate) enum Msg {
     /// Browsers whose extension starts another reelgene, found at start-up.
     BrowserOthers(Vec<(&'static str, PathBuf)>),
+    /// A portable copy moved: the browser starts it here now, but has to
+    /// load the extension again from this folder (`browser::Refreshed`).
+    BrowserMoved(PathBuf),
     /// A series, for the episode picker; or why a link could not be read.
     Discovered {
         url: Url,
@@ -484,6 +487,10 @@ impl Gui {
                     // browser shows without a reason.
                     self.toast_for(text, true, 20.0);
                 }
+            }
+            Msg::BrowserMoved(dir) => {
+                let text = (self.t.browser_moved)(&dir.display().to_string());
+                self.toast_for(text, true, 30.0);
             }
             Msg::Browser(result) => match result {
                 Ok(Some(names)) => self.toast((self.t.browser_done)(&names), false),

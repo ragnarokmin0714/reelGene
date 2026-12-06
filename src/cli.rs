@@ -1048,6 +1048,7 @@ fn browser(action: Option<BrowserCmd>) -> Result<ExitCode, String> {
                 format!("starts another reelgene: {}", p.display())
             }
             Registration::Elsewhere(p) => format!("starts a program that is gone: {}", p.display()),
+            Registration::Lost(f) => format!("names a host file that is gone: {}", f.display()),
         };
         println!("{name:<9}  {said}");
     }

@@ -161,6 +161,9 @@ async fn reply(asked: Asked) -> Answer {
             Ok(running) => Answer {
                 ok: true,
                 version: Some(reelgene_app::VERSION),
+                program: browser::this_program()
+                    .ok()
+                    .map(|p| p.display().to_string()),
                 running: Some(running),
                 ..Answer::default()
             },

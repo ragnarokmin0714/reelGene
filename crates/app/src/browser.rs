@@ -204,6 +204,10 @@ pub enum Registration {
     /// It starts another program: another copy of reelgene, or one that
     /// moved (a portable folder carried elsewhere).
     Elsewhere(PathBuf),
+    /// Windows: the browser's key names a host file that is gone. reelgene
+    /// writes that file to its data folder, which a portable copy carries
+    /// along when it moves; the browser then says only "not found".
+    Lost(PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,9 +220,12 @@ pub struct Status {
 
 impl Status {
     pub fn any_registered(&self) -> bool {
-        self.browsers
-            .iter()
-            .any(|(_, r)| matches!(r, Registration::Here | Registration::Elsewhere(_)))
+        self.browsers.iter().any(|(_, r)| {
+            matches!(
+                r,
+                Registration::Here | Registration::Elsewhere(_) | Registration::Lost(_)
+            )
+        })
     }
 }
 
@@ -368,34 +375,83 @@ pub fn remove(data_dir: &Path) -> io::Result<Vec<&'static str>> {
     Ok(done)
 }
 
+/// What `refresh` found to tell.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Refreshed {
+    /// Browsers that start another reelgene that is still there (`others`).
+    pub others: Vec<(&'static str, PathBuf)>,
+    /// The extension's folder, when the browser has to load it again from
+    /// there: registrations were moved here from a program or host file
+    /// that is gone, and the folder lives inside this program's folder, so
+    /// the one the browser loaded went with the old place (a portable copy
+    /// moved).
+    pub reload_from: Option<PathBuf>,
+}
+
 /// At start-up: once set up, keep it working. The extension's files follow
-/// this program's version, and a registration whose program is gone (a
-/// portable folder that moved) or that names this one by the verbatim path
-/// older versions wrote (`program_path`) is pointed here. One that starts another
-/// program that still exists is left alone: that copy is someone's choice.
-/// Those are returned, for the window to say so: an older copy left in a
-/// downloads folder keeps answering the extension otherwise, unseen.
-pub fn refresh(data_dir: &Path) -> io::Result<Vec<(&'static str, PathBuf)>> {
+/// this program's version, and a registration whose program or host file
+/// is gone (a portable folder that moved) or that names this one by the
+/// verbatim path older versions wrote (`program_path`) is pointed here
+/// (`stale`). One that starts another program that still exists is left
+/// alone: that copy is someone's choice. Those are returned, for the window
+/// to say so: an older copy left in a downloads folder keeps answering the
+/// extension otherwise, unseen.
+pub fn refresh(data_dir: &Path) -> io::Result<Refreshed> {
     let exe = this_program()?;
     let status = status(data_dir)?;
     if !status.any_registered() {
-        return Ok(Vec::new());
+        return Ok(Refreshed::default());
     }
     if !status.extension_current {
         write_extension(&status.extension_dir)?;
     }
-    let gone: Vec<&str> = status
+    let repoint: Vec<&str> = status
         .browsers
         .iter()
-        .filter(
-            |(_, r)| matches!(r, Registration::Elsewhere(p) if !p.exists() || names_this(p, &exe)),
-        )
+        .filter(|(_, r)| stale(r, &exe))
         .map(|(name, _)| *name)
         .collect();
-    if !gone.is_empty() {
-        os::register(data_dir, &exe, |b| gone.contains(&b.name))?;
+    if !repoint.is_empty() {
+        os::register(data_dir, &exe, |b| repoint.contains(&b.name))?;
     }
-    Ok(others(&status, &exe))
+    Ok(Refreshed {
+        others: others(&status, &exe),
+        reload_from: carried(&status, &exe).then(|| status.extension_dir.clone()),
+    })
+}
+
+/// A registration `refresh` points at this program.
+fn stale(r: &Registration, exe: &Path) -> bool {
+    match r {
+        Registration::Elsewhere(p) => !p.exists() || names_this(p, exe),
+        Registration::Lost(_) => true,
+        Registration::NoBrowser | Registration::Absent | Registration::Here => false,
+    }
+}
+
+/// Whether this program came from a place that is gone, with the extension's
+/// folder inside its own folder: then the folder the browser loaded the
+/// extension from is gone too.
+fn carried(status: &Status, exe: &Path) -> bool {
+    let moved = status.browsers.iter().any(|(_, r)| match r {
+        Registration::Elsewhere(p) => !p.exists() && !names_this(p, exe),
+        Registration::Lost(_) => true,
+        _ => false,
+    });
+    moved
+        && exe
+            .parent()
+            .is_some_and(|dir| status.extension_dir.starts_with(dir))
+}
+
+/// What a browser's key that names the host file `file` is (Windows keeps
+/// the file apart from the key): `Lost` when the file is gone.
+#[cfg(any(windows, test))]
+fn named_file(file: &Path, exe: &Path) -> Registration {
+    match std::fs::read_to_string(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Registration::Lost(file.to_path_buf()),
+        read => registration(read.ok(), exe),
+    }
 }
 
 /// The browsers that start another reelgene that is still there.
@@ -536,6 +592,7 @@ mod os {
             let ours = match state {
                 Registration::Here => true,
                 Registration::Elsewhere(p) => !p.exists(),
+                Registration::Lost(_) => true,
                 Registration::Absent | Registration::NoBrowser => false,
             };
             if ours {
@@ -584,7 +641,7 @@ mod os {
             .iter()
             .map(|b| {
                 let state = match named(b) {
-                    Some(file) => registration(std::fs::read_to_string(file).ok(), exe),
+                    Some(file) => named_file(&file, exe),
                     None if installed(b) => Registration::Absent,
                     None => Registration::NoBrowser,
                 };
@@ -618,6 +675,7 @@ mod os {
             let ours = match state {
                 Registration::Here => true,
                 Registration::Elsewhere(p) => !p.exists(),
+                Registration::Lost(_) => true,
                 Registration::Absent | Registration::NoBrowser => false,
             };
             if ours {
@@ -878,6 +936,10 @@ pub struct Answer {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<&'static str>,
+    /// Where this program is, for the popup to remember and show once the
+    /// browser can no longer find it (moved). It stays on this machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
     /// A reelgene was running (and took the links), or not (they were kept
     /// for its window, or queued where it has none).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1154,6 +1216,49 @@ mod tests {
             Registration::Elsewhere(exe.to_path_buf())
         );
         assert_eq!(registration(Some("{}".into()), exe), Registration::Absent);
+    }
+
+    /// A portable copy carries its data folder, and with it the host file
+    /// Windows' key names: the key is ours and dead, pointed here at the
+    /// next start, and the extension's folder went with the old place.
+    #[test]
+    fn a_host_file_carried_away_is_pointed_here_again() {
+        let root = std::env::temp_dir().join(format!("rg-lost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let here = root.join("new").join("reelgene.exe");
+        let file = root.join("old").join("data").join(format!("{HOST}.json"));
+        assert_eq!(named_file(&file, &here), Registration::Lost(file.clone()));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, manifest(&here, Family::Chromium)).unwrap();
+        assert_eq!(named_file(&file, &here), Registration::Here);
+        std::fs::write(&file, "not ours").unwrap();
+        assert_eq!(named_file(&file, &here), Registration::Absent);
+
+        let lost = Registration::Lost(file.clone());
+        let gone = Registration::Elsewhere(root.join("old").join("reelgene.exe"));
+        std::fs::write(root.join("other.exe"), "").unwrap();
+        let other = Registration::Elsewhere(root.join("other.exe"));
+        assert!(stale(&lost, &here) && stale(&gone, &here));
+        assert!(!stale(&other, &here), "another copy is someone's choice");
+        assert!(!stale(&Registration::Here, &here) && !stale(&Registration::Absent, &here));
+
+        let status = |extension_dir: PathBuf, r: &Registration| Status {
+            extension_dir,
+            extension_current: true,
+            browsers: vec![("Chrome", r.clone()), ("Firefox", Registration::NoBrowser)],
+        };
+        let beside = root.join("new").join("data").join(EXTENSION_DIR);
+        assert!(status(beside.clone(), &lost).any_registered());
+        assert!(carried(&status(beside.clone(), &lost), &here));
+        assert!(carried(&status(beside.clone(), &gone), &here));
+        // Data kept apart from the program (not portable): the folder the
+        // browser loaded did not move.
+        let apart = root.join("appdata").join(EXTENSION_DIR);
+        assert!(!carried(&status(apart, &gone), &here));
+        assert!(!carried(&status(beside.clone(), &other), &here));
+        assert!(!carried(&status(beside, &Registration::Here), &here));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(not(windows))]

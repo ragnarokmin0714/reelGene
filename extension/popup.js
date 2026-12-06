@@ -11,6 +11,7 @@ import {
   clock,
   extensionVersion,
   fitting,
+  folderOf,
   HOST,
   hostTrouble,
   sent,
@@ -21,6 +22,9 @@ import {
 const api = globalThis.browser ?? chrome;
 
 const t = (key, ...subs) => api.i18n.getMessage(key, subs) || key;
+/// Where reelgene answered from last (`hello`'s `program`), kept in the
+/// browser's storage on this machine: told once the browser cannot find it.
+const LAST_PROGRAM = "lastProgram";
 const $ = (id) => document.getElementById(id);
 
 for (const el of document.querySelectorAll("[data-i18n]")) {
@@ -49,6 +53,9 @@ function showStatus(hello) {
   const status = $("status");
   const help = $("help");
   if (hello.ok) {
+    if (typeof hello.program === "string" && hello.program) {
+      api.storage.local.set({ [LAST_PROGRAM]: hello.program });
+    }
     status.className = hello.running ? "status on" : "status";
     status.textContent = t(hello.running ? "open" : "closed");
     // reelgene rewrites these files when it is updated, but the browser
@@ -63,6 +70,18 @@ function showStatus(hello) {
   status.textContent = t({ missing: "notSetUp", unstarted: "hostUnstarted" }[hello.trouble] || "hostError");
   help.textContent = hello.error;
   help.hidden = false;
+  if (hello.trouble === "missing") showLastPlace();
+}
+
+/// Where reelgene was before it moved: a name to search for, a place to
+/// remember by. No extension can pick a program or tell the browser where
+/// it went; only reelgene opened from its new place can.
+async function showLastPlace() {
+  const last = (await api.storage.local.get(LAST_PROGRAM))[LAST_PROGRAM];
+  if (typeof last !== "string" || !last) return;
+  const where = $("where");
+  where.textContent = t("lastPlace", folderOf(last));
+  where.hidden = false;
 }
 
 /// Playlists reelgene is asked to measure: the newest ones.

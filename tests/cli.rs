@@ -830,6 +830,9 @@ fn the_shipped_program_answers_the_browser() {
     let hello = ask(json!({ "v": 1, "cmd": "hello" }));
     assert_eq!(hello["ok"], true, "{hello}");
     assert_eq!(hello["running"], false, "{hello}");
+    // Where it is, for the popup to show once the browser cannot find it.
+    let here = reelgene_app::browser::program_path(&program).unwrap();
+    assert_eq!(hello["program"], here.display().to_string(), "{hello}");
     let (out, direct) = as_started_directly(
         &home,
         &program,

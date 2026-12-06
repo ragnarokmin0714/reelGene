@@ -206,14 +206,24 @@ impl Desktop {
             let me2 = Arc::clone(&me);
             me.rt
                 .spawn_blocking(move || match browser::refresh(&me2.places.data_dir) {
-                    Ok(others) if !others.is_empty() => {
-                        for (name, path) in &others {
+                    Ok(found) => {
+                        for (name, path) in &found.others {
                             log::warn!("{name} starts another reelgene: {}", path.display());
                         }
-                        let _ = me2.tx.send(Msg::BrowserOthers(others));
+                        if let Some(dir) = &found.reload_from {
+                            log::warn!(
+                                "reelgene moved with its extension's folder: load it again from {}",
+                                dir.display()
+                            );
+                        }
+                        if !found.others.is_empty() {
+                            let _ = me2.tx.send(Msg::BrowserOthers(found.others));
+                        }
+                        if let Some(dir) = found.reload_from {
+                            let _ = me2.tx.send(Msg::BrowserMoved(dir));
+                        }
                         me2.wake();
                     }
-                    Ok(_) => {}
                     Err(e) => log::warn!("cannot bring the browser extension up to date: {e}"),
                 });
         }

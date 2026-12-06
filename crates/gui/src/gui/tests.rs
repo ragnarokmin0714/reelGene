@@ -2274,6 +2274,32 @@ fn a_browser_that_starts_another_copy_is_told_at_start() {
 }
 
 #[test]
+fn a_portable_copy_that_moved_says_to_load_the_extension_again() {
+    let env = env("browser-moved");
+    let mut h = window(&env, english());
+    let dir = env.dir.join("new").join("data").join("browser-extension");
+    // What the start-up refresh sends when it pointed the browser here
+    // from a place that is gone, the extension's folder carried along.
+    let _ = h
+        .state_mut()
+        .desktop
+        .tx
+        .send(Msg::BrowserMoved(dir.clone()));
+    h.state_mut().desktop.wake();
+    let said = (EN.browser_moved)(&dir.display().to_string());
+    until(&mut h, "the folder to load again", |h| {
+        h.state()
+            .gui
+            .as_ref()
+            .is_some_and(|g| g.toasts.iter().any(|t| t.text == said))
+    });
+    assert!(
+        said.contains("Load unpacked") && said.contains("Settings → Browser"),
+        "{said}"
+    );
+}
+
+#[test]
 fn the_extensions_download_opens_a_window_to_name_the_video() {
     use reelgene_app::handoff::{Link, Valid};
     let env = env("download");
