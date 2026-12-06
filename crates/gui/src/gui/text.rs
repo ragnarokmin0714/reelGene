@@ -662,7 +662,7 @@ pub static EN: Text = Text {
     browser_open_folder: "Open extension folder",
     browser_remove: "Remove",
     browser_how: "Loading it in the browser",
-    browser_steps: "Once, after setting up:\n1. Open the browser's Extensions page (chrome://extensions, edge://extensions).\n2. Turn on Developer mode.\n3. Choose “Load unpacked” and pick the extension folder above.\n\nFirefox: open about:debugging#/runtime/this-firefox, choose “Load Temporary Add-on…” and pick manifest.json in the extension folder's firefox folder. Firefox forgets it when it closes, so do this again after each restart.\n\nThen play a video and click reelgene's button in the toolbar: the number on it is how many videos it found. Links sent while reelgene is closed wait in its queue.",
+    browser_steps: "Once, after setting up:\n1. Open the browser's Extensions page (chrome://extensions, edge://extensions).\n2. Turn on Developer mode.\n3. Choose “Load unpacked” and pick the extension folder above.\n\nFirefox: open about:debugging#/runtime/this-firefox, choose “Load Temporary Add-on…” and pick manifest.json in the extension folder's firefox folder. Firefox forgets it when it closes, so do this again after each restart.\n\nThen play a video and click reelgene's button in the toolbar: the number on it is how many videos it found. Download while reelgene is closed starts it, and its Download window opens. After moving reelgene, open it once from its new place and the browser starts it there.",
     browser_done: |names| {
         let names = names.join(", ");
         format!("reelgene answers {names} now. Load the extension there once (see the steps).")
@@ -1049,7 +1049,7 @@ pub static ZH_TW: Text = Text {
     browser_open_folder: "開啟擴充功能資料夾",
     browser_remove: "移除",
     browser_how: "在瀏覽器載入",
-    browser_steps: "設定後做一次就好：\n1. 打開瀏覽器的擴充功能頁面（chrome://extensions、edge://extensions）。\n2. 開啟「開發人員模式」。\n3. 選「載入未封裝項目」，挑上面那個擴充功能資料夾。\n\nFirefox：開啟 about:debugging#/runtime/this-firefox，選「載入暫時性附加元件…」，挑擴充功能資料夾裡 firefox 資料夾中的 manifest.json。Firefox 關閉後會忘記它，每次重新開啟都要再載入一次。\n\n之後播放影片，再按工具列上的 reelgene 按鈕：上面的數字是找到幾個影片。reelgene 沒開時送出的連結，會在佇列裡等它開啟。",
+    browser_steps: "設定後做一次就好：\n1. 打開瀏覽器的擴充功能頁面（chrome://extensions、edge://extensions）。\n2. 開啟「開發人員模式」。\n3. 選「載入未封裝項目」，挑上面那個擴充功能資料夾。\n\nFirefox：開啟 about:debugging#/runtime/this-firefox，選「載入暫時性附加元件…」，挑擴充功能資料夾裡 firefox 資料夾中的 manifest.json。Firefox 關閉後會忘記它，每次重新開啟都要再載入一次。\n\n之後播放影片，再按工具列上的 reelgene 按鈕：上面的數字是找到幾個影片。reelgene 沒開時按「下載」，會先幫你打開 reelgene，再跳出下載視窗。搬動 reelgene 之後，從新位置打開它一次，瀏覽器就會改從新位置啟動它。",
     browser_done: |names| {
         let names = names.join("、");
         format!("reelgene 現在會回應 {names}。請在瀏覽器載入擴充功能一次（見步驟）。")

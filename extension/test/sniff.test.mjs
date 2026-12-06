@@ -8,6 +8,7 @@ import {
   clock,
   extensionVersion,
   fitting,
+  hostTrouble,
   keyOf,
   MAX_OFFER_LINKS,
   MAX_PER_TAB,
@@ -206,4 +207,12 @@ test("what the popup says once reelgene took a link", () => {
   // Running but not listening yet: kept for its window, which is starting.
   assert.deepEqual(sent({ ok: true, running: true, waiting: 1, starting: false }), ["added", "startingNote"]);
   assert.deepEqual(sent({ ok: true, running: false, queued: 1 }), ["queued", "queuedNote"]);
+});
+
+test("a reelgene the browser cannot find or start is told apart", () => {
+  assert.equal(hostTrouble("Specified native messaging host not found."), "missing");
+  assert.equal(hostTrouble("No such native application io.github.ragnarokmin0714.reelgene"), "missing");
+  assert.equal(hostTrouble("Failed to start native messaging host."), "unstarted");
+  assert.equal(hostTrouble("Native host has exited."), "unstarted");
+  assert.equal(hostTrouble("Error when communicating with the native messaging host."), null);
 });

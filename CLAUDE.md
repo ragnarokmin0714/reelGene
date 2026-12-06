@@ -362,7 +362,15 @@ leaving ones that start another existing copy alone; those it returns
 (`browser::others`), and the window says so in a long toast
 (`Msg::BrowserOthers`), since an older copy left in a downloads folder
 keeps answering the extension unseen otherwise (the likeliest cause of
-Roger's error, 2026-12-05; only Settings → Browser said it before). The
+Roger's error, 2026-12-05; only Settings → Browser said it before). Until
+a moved reelgene's window opens in its new place the browser cannot start
+it; the popup tells that apart (`hostTrouble`, sniff.js; Roger asked how
+a moved program is found, 2026-12-06): Chromium 159 says "Specified
+native messaging host not found." for a manifest naming a program that
+is gone (checked in a real browser), shown as *reelgene not found* with
+the moving hint first, and "Native host has exited." / "Failed to
+start…" as *reelgene did not start*; neither points at the log, which a
+host that never ran did not write. The
 problem report has a *browser extension* section (this program, the
 extension folder, each browser's registration) and the native host's
 lines from every day's log (`logging::recent_matching`).

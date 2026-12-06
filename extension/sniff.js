@@ -258,6 +258,19 @@ export function offerMessage(token, title, links) {
   };
 }
 
+/// What a failure to reach reelgene says, from the browser's own words:
+/// `"missing"` when it knows no reelgene to start (never set up, or the
+/// program it was told of is gone, moved elsewhere: Chrome "Specified native
+/// messaging host not found", Firefox "No such native application"),
+/// `"unstarted"` when it could not start it or it ended before answering
+/// ("Failed to start native messaging host", "Native host has exited"), else
+/// `null`.
+export function hostTrouble(text) {
+  if (/not found|no such native application/i.test(text)) return "missing";
+  if (/failed to start|host has exited/i.test(text)) return "unstarted";
+  return null;
+}
+
 /// What the popup says once reelgene took a link (`add`'s answer): the
 /// button's word and the note under it. reelgene's window names the video
 /// first, open now, starting for it, or the next time it opens; a program

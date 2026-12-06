@@ -259,8 +259,11 @@ The extension comes with reelgene and is updated with it: reelgene rewrites
 its folder when it starts, and the card in the browser's Extensions page
 shows the version loaded. The browser keeps running the files it loaded,
 so after updating reelgene press the reload button on that card (Firefox:
-load it again); until then the extension's popup says so. A portable copy that moves to
-another folder is found again the next time its window opens.
+load it again); until then the extension's popup says so. A reelgene moved
+to another folder is found again the next time its window opens there;
+until then the browser cannot start it, and the popup says **reelgene not
+found** and how to mend it. (A portable copy carries its extension folder
+along: load it again from the new place.)
 **Remove** in Settings (or `reelgene browser remove`) undoes step 1; remove
 the extension in the browser yourself.
 

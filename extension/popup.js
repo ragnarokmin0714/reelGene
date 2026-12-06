@@ -12,6 +12,7 @@ import {
   extensionVersion,
   fitting,
   HOST,
+  hostTrouble,
   sent,
 } from "./sniff.js";
 
@@ -26,19 +27,21 @@ for (const el of document.querySelectorAll("[data-i18n]")) {
   el.textContent = t(el.dataset.i18n);
 }
 
-/// One message to reelgene, one reply back; a missing host is told apart
-/// because it needs setting up, not retrying. Chrome says "not found",
-/// Firefox "No such native application". Any other failure of the browser's
-/// own ("Error when communicating with the native messaging host") says
-/// nothing more: reelgene's log does, so point there.
+/// One message to reelgene, one reply back. A reelgene the browser cannot
+/// find or start (`hostTrouble`) needs setting up, or opening once where it
+/// was moved to, not retrying; and it logged nothing, never having run. Any
+/// other failure of the browser's own ("Error when communicating with the
+/// native messaging host") says nothing more: reelgene's log does, so point
+/// there.
 async function ask(message) {
   try {
     const reply = await api.runtime.sendNativeMessage(HOST, { v: 1, ...message });
     return reply || { ok: false, error: t("noReply") };
   } catch (err) {
     const text = String(err?.message || err);
-    const missing = /not found|no such native application/i.test(text);
-    return { ok: false, missing, error: missing ? text : `${text} ${t("seeLog")}` };
+    const trouble = hostTrouble(text);
+    const help = { missing: "setUpHelp", unstarted: "unstartedHelp" }[trouble];
+    return { ok: false, trouble, error: help ? t(help) : `${text} ${t("seeLog")}` };
   }
 }
 
@@ -57,8 +60,8 @@ function showStatus(hello) {
     return;
   }
   status.className = "status off";
-  status.textContent = t(hello.missing ? "notSetUp" : "hostError");
-  help.textContent = hello.missing ? t("setUpHelp") : hello.error;
+  status.textContent = t({ missing: "notSetUp", unstarted: "hostUnstarted" }[hello.trouble] || "hostError");
+  help.textContent = hello.error;
   help.hidden = false;
 }
 
@@ -110,7 +113,7 @@ function row(link, judged) {
       button.disabled = false;
       button.textContent = t("download");
       note.className = "note bad";
-      note.textContent = reply.missing ? t("setUpHelp") : reply.error;
+      note.textContent = reply.error;
       note.hidden = false;
     }
   });
