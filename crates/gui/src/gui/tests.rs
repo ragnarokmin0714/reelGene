@@ -255,6 +255,9 @@ fn english() -> Settings {
 }
 
 /// Step the window until `done` holds; background work lands in between.
+/// Then two frames more: a window seen on its first frame is egui's
+/// invisible sizing pass, where a click lands nowhere. Clicking it at once
+/// failed only when its link was read late (a busy machine: Windows CI).
 fn until(
     h: &mut Harness<'static, State>,
     what: &str,
@@ -263,6 +266,7 @@ fn until(
     for _ in 0..300 {
         h.step();
         if done(h) {
+            h.run_steps(2);
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -273,6 +277,19 @@ fn until(
 /// A few frames: enough for a modal to open or close.
 fn settle(h: &mut Harness<'static, State>) {
     h.run_steps(5);
+}
+
+/// The queue once it holds `n` jobs: Add closes its window at once, and
+/// the job reaches the engine from a background task after.
+fn queued(env: &Env, n: usize) -> Vec<reelgene_core::engine::JobView> {
+    for _ in 0..300 {
+        let jobs = env.rt.block_on(env.engine.snapshot()).unwrap();
+        if jobs.len() >= n {
+            return jobs;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {n} job(s) queued");
 }
 
 fn type_link(h: &mut Harness<'static, State>, link: &str) {
@@ -2307,7 +2324,7 @@ fn the_extensions_download_opens_a_window_to_name_the_video() {
     h.get_by_label(EN.paste_add).click();
     settle(&mut h);
     assert!(h.query_by_label(EN.download_title).is_none(), "closed");
-    let jobs = env.rt.block_on(env.engine.snapshot()).unwrap();
+    let jobs = queued(&env, 1);
     assert_eq!(jobs.len(), 1, "{jobs:?}");
     assert_eq!(jobs[0].title, "My Show-5");
     assert_eq!(jobs[0].episodes[0].title, "My Show-5");
@@ -2370,7 +2387,7 @@ fn a_video_sent_while_closed_opens_its_naming_window_when_reelgene_starts() {
     settle(&mut h);
     assert!(h.query_by_label(EN.download_title).is_none(), "no third");
     assert!(to_name::waiting(&env.dir).is_empty());
-    let jobs = env.rt.block_on(env.engine.snapshot()).unwrap();
+    let jobs = queued(&env, 1);
     assert_eq!(jobs.len(), 1, "{jobs:?}");
     assert_eq!(jobs[0].title, "My Show-7");
 }
