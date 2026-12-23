@@ -48,8 +48,10 @@ network or leaving it overnight, and pick up where they stopped.
   respected, and a temporary failure retries by itself later.
 - **Checks what it saves**: a server that answers with an error page
   instead of video is caught (after trying fresh links) rather than saved as
-  a broken file; a file that plays far shorter than its playlist says is
-  flagged.
+  a broken file; so is a decryption key that does not fit; a file that plays
+  far shorter than its playlist says is flagged.
+- **Says what went wrong and what to do about it**, in the window's language,
+  with the technical detail on hover.
 - **File names you choose**: `{series}/{index} {title}` by default, so
   episodes sort and each series gets a folder; a single video that is not
   part of a series is just `{title}`, straight in the download folder.
@@ -363,8 +365,9 @@ engine, so resume, the speed limit and the local-network guard apply as
 usual. Only links you add yourself go to yt-dlp, never what the clipboard
 picks up. It is run with `--ignore-config`, and asked for one file with both
 picture and sound, or else for an HLS playlist, whose separate sound
-reelgene fetches and (with ffmpeg) joins like any other. DRM-protected
-videos are refused.
+reelgene fetches and (with ffmpeg) joins like any other. A site that offers
+picture and sound only as two separate files does not work yet; reelgene
+says so. DRM-protected videos are refused.
 
 **Only the official yt-dlp runs.** yt-dlp signs every release: a list of its
 files' SHA-256 checksums, with an OpenPGP signature from yt-dlp's release

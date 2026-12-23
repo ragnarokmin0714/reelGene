@@ -121,7 +121,10 @@ page's video on a private address is refused, tested). Run with `--ignore-config
 downloads or `--exec`), the link after `--`, a timeout, capped output. It is
 asked for one file with picture and sound, else any HLS video *for its master
 playlist* (`manifest_url`): such masters list the sound as audio renditions,
-which the engine already fetches and joins. Never separate DASH files.
+which the engine already fetches and joins. Never separate DASH files: a
+site with nothing else fails as `FailureKind::SeparateOnly`, said plainly.
+The proxy in settings reaches it through the environment (`go_through`),
+not an argument, which everyone on the machine can read.
 
 **Only an official yt-dlp runs** (`tools.rs`, `pgp.rs`). yt-dlp signs each
 release's `SHA2-256SUMS` with its OpenPGP key, built in as `yt-dlp.asc`. Before
@@ -213,7 +216,11 @@ end of a batch: the moment for the "done" sound.
 
 **The store** is SQLite on one thread behind a channel, WAL mode, schema
 version in `PRAGMA user_version`; a database from a newer build is refused,
-not touched. One process per data folder, enforced by an OS file lock
+not touched. A damaged one (`Error::StoreDamaged`) is renamed to
+`queue.db.bad` and an empty queue started, with a warning: refusing to open
+left no way out. One job that cannot be read is left out and logged, and
+stays in the file. A write that fails is told once until one succeeds
+(`Event::NotSaved`); the scheduler's copy is right meanwhile. One process per data folder, enforced by an OS file lock
 (`instance.rs`), because the scheduler keeps the queue in memory.
 
 **Handing over** (`handoff.rs`). A second reelgene that finds the lock taken
@@ -501,7 +508,10 @@ and the CLI count and name them as a post ("選擇圖片", "加入 3 張圖片",
 「貼文名稱」, no quality line). The private resolver branch has to add
 `kind` to its `EpisodeRef`s when it next rebases. The
 check runs before decryption, or an encrypted segment's error page would show
-up as a decryption failure. The joined file must be exactly the recorded
+up as a decryption failure. A key that does not fit is found on the first
+segment (`Error::Decrypt`), which ends the episode at once: neither the
+padding nor the content looks right. Some servers leave the padding out:
+such a segment is kept as decrypted, never decrypted again. The joined file must be exactly the recorded
 parts (else the episode is downloaded again: something changed them on disk),
 an ffmpeg MP4 replaces its source only when it passes `remux_problem`
 (else the source is kept, `Notice::KeptTs` saying why): at least half the
@@ -515,6 +525,13 @@ last video PTS) gets `Notice::ShortDuration` but is kept. The log says which
 ffmpeg is used and where it was found (settings, tools folder, PATH), and
 each MP4 it made.
 
+**A video whose encoding changes partway** has several init sections
+(`#EXT-X-MAP`). Writing each before its run in one MP4 does not play (270
+decoder errors in a real test): each run becomes MPEG-TS through ffmpeg,
+the TS files are joined, and that becomes the MP4. Without ffmpeg it fails
+before the download (`Error::NeedsFfmpeg`). The plan names the init sections
+only when there are several, so older progress still matches.
+
 **Disk space** is checked before the disk is full, not when it is
 (`Worker::check_space`, `Error::DiskFull`, not transient). A file is checked
 once the server states its size, before the body; a playlist after three
@@ -524,13 +541,26 @@ a bare media playlist has no size at all. The need counts the parts still to
 come, the joined copy and, with ffmpeg, the MP4, plus 256 MiB of headroom.
 `EngineConfig::free_space` is a function so tests can fill the disk.
 
+**Failures, said to a person** (`core/failure.rs`, `gui/why.rs`). `Error`
+stays English and says what a report needs (address, status, path). Its
+`FailureKind` says what a person needs, and the window words it: the cause
+first, as a row shows little more, then what to do; the English detail is
+on hover and under a toast. The queue keeps both (`episode.error_kind`,
+schema 5; names are stored, so add kinds, never rename one). A message with
+no kind of its own but worth telling apart is `Error::Explained(kind,
+text)`. `why.rs` matches without a wildcard, so a new kind does not compile
+until both languages have it; `None` means the detail says it best. The
+terminal, logs and reports show the detail only.
+
 **Logging.** `log` facade; the program writes one file a day to
 `<data>/logs/`, kept 14 days (pruned at start and at each new day, as a
 window may stay open for weeks), each stopping at `DAY_CAP` (10 MiB) with
 one line saying so: `reelgene*` targets at info, everything else
 only at warn. The core logs what events do not show (retries, host backoff,
 re-resolves, restarts, refused pages); `logging::follow` writes the queue's
-events. Lines carry only redacted URLs and never clipboard content. The
+events. Lines carry only redacted URLs and never clipboard content. A
+panic of any front end is written there too (`log_panics`): a window started
+by a click has no other place for it. The
 problem report (`report.rs`) adds settings, the queue, the browser
 registrations with the native host's lines, and the last 400 log lines,
 with the home folder masked as `~`.
@@ -539,6 +569,10 @@ with the home folder masked as `~`.
 (separators, control characters, Windows device names, trailing dots, a
 200-byte cap at a character boundary); the template renders component by
 component; `output_path` refuses anything that leaves the download folder.
+Choosing a free name and moving the file there happen under one lock
+(`Shared::naming`): two videos of one name ending together both took the
+same free name, and one was lost. A file that cannot be deleted keeps its
+row (`Notice::NotDeleted`): it was forgotten while still on the disk.
 Partial files live in `<download folder>/.reelgene/<episode id>/` so the
 final rename never crosses filesystems. Single files keep only media
 extensions. A single video (`NewJob::is_single`: one episode in all, whose
@@ -660,6 +694,15 @@ Settings' Save is marked on its tab and named above the button with a way
 there (`SettingsForm::blocked_tabs`): a Save greyed on one page for a field
 on another looked like saving was broken (Roger, 2026-11-28).
 
+**Dialogs in a small window.** A dialog is centred, so one taller than the
+window lost both ends, Save among them (480x320 is the least size, and a
+1366x768 screen at 150 % leaves about 900x440). One part in the middle of
+each long dialog shrinks and scrolls (`dialogs::Middle`), measured from the
+last frame's rest, and the buttons stay; below its least height the whole
+dialog scrolls. egui gives a new area 600x400 and a scroll area keeps to
+it, hence `set_max_size` in `show`. The `small-*` and `laptop-*` screenshots
+show it.
+
 **Windows that come and go.** Wayland cannot hide a window, so there
 closing to the tray really closes it: `run` loops over `run_native`, and with
 no window open `Desktop::wait_for_tray` carries out tray commands until one
@@ -709,6 +752,7 @@ tests/cli.rs            the real binary against a local server
 tests/tray/             the real binary's tray, on two desktops in a container
 crates/core/            package `reelgene-core`: the engine, no UI
   src/error.rs          one typed error; is_transient / is_expired_url
+  src/failure.rs        its kind, for a front end to word
   src/net.rs            redact, is_private, may_follow
   src/hls.rs crypto.rs  M3U8 parsing, AES-128 (from reelhold)
   src/pgp.rs            OpenPGP signature check
@@ -731,7 +775,7 @@ crates/app/             package `reelgene-app`: what the front ends share, no UI
   src/seal.rs           how cookies are kept: DPAPI on Windows
 crates/gui/             package `reelgene-gui`: the window; the only one that knows egui
   src/gui/              mod (Gui, run), desktop, model, view, dialogs, text,
-                        theme, widgets, tests
+                        why (failures in words), theme, widgets, tests
   src/tray.rs sound.rs notify.rs clipboard.rs icon.rs
   assets/               Inter fonts; font licences
 ```
@@ -777,6 +821,10 @@ now follows the queue itself (`Desktop::watch_running`).
 
 A `v*` tag runs `.github/workflows/release.yml`: Windows x86-64 built
 natively, Linux x86-64 and ARM64 with `cargo zigbuild` against glibc 2.31, all
-published as a release with SHA-256 checksums, as gamegene does. A tag with
+published as a release with SHA-256 checksums, as gamegene does. The release
+waits for `ci.yml` on the tagged commit, for the Windows exe to answer the
+browser and for both Linux files to start on Debian 11; a new advisory
+(`cargo deny`) stops it too. Actions are pinned by commit, Zig and
+cargo-zigbuild by version: what they run ends up in people's downloads. A tag with
 a `-` (`v0.1.0-rc.1`) is a pre-release: downloadable for trying on real
 machines, never shown as the latest; the plain tag follows once it passes.
