@@ -266,6 +266,9 @@ pub enum Notice {
     /// It was to replace the file under its name, which could not be (open
     /// in a player, read-only): saved beside it instead, as `path`.
     NotReplaced { path: PathBuf, reason: String },
+    /// It was to be removed along with its file, which could not be deleted
+    /// (open in a player, usually): both stay, so it can be tried again.
+    NotDeleted { path: PathBuf, reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -311,6 +314,12 @@ pub enum Event {
     Running(bool),
     /// Held by the download hours, or released.
     Held(bool),
+    /// The queue could not be written (a full disk, usually). Downloads go
+    /// on, but what changed since may be forgotten by the next start. Sent
+    /// once, until a write succeeds again.
+    NotSaved {
+        reason: String,
+    },
     /// Nothing queued, running or waiting any more: the batch is over. Counts
     /// are since the queue last became busy. This is the moment for a sound.
     Idle {
@@ -407,6 +416,7 @@ impl Engine {
             max: cfg.episodes.max(1),
             retry_delays: cfg.retry_delays,
             batch: Batch::default(),
+            unsaved: false,
             tx: tx.downgrade(),
             stopping: Vec::new(),
         }
@@ -682,6 +692,8 @@ struct Scheduler {
     max: usize,
     retry_delays: Vec<Duration>,
     batch: Batch,
+    /// The last write of the queue failed, and that was said.
+    unsaved: bool,
     /// Weak, so the scheduler ends once every handle and worker is gone.
     tx: mpsc::WeakUnboundedSender<Msg>,
     /// Shutdown requests waiting for the workers to stop.
@@ -945,13 +957,8 @@ impl Scheduler {
                 self.remove(id, delete_output).await;
             }
             (_, Ok(output)) => {
-                slot.rec.state = EpisodeState::Done;
-                slot.rec.output = Some(output.clone());
-                slot.rec.error = None;
-                let job = slot.rec.job;
-                let _ = self.sh.store.finish(id, output.clone()).await;
                 self.batch.done += 1;
-                self.status(job, id, Status::Done { output });
+                self.set_done(id, output).await;
             }
             (Then::Pause, Err(_)) => self.set_state(id, EpisodeState::Paused, None).await,
             (Then::Requeue, Err(_)) | (Then::Finish, Err(Error::Cancelled)) => {
@@ -1112,6 +1119,31 @@ impl Scheduler {
     }
 
     async fn remove(&mut self, id: EpisodeId, delete_output: bool) {
+        let output = self
+            .slots
+            .get(&id)
+            .and_then(|s| s.rec.output.clone())
+            .filter(|_| delete_output);
+        if let Some(path) = output
+            && let Err(e) = tokio::fs::remove_file(&path).await
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("episode {}: cannot delete {}: {e}", id.0, path.display());
+            if self.slots[&id].rec.state != EpisodeState::Done {
+                // It finished just as it was removed: a file by now, not
+                // something to download again.
+                self.set_done(id, path.clone()).await;
+            }
+            self.sh.emit(Event::Notice {
+                job: self.slots[&id].rec.job,
+                episode: id,
+                notice: Notice::NotDeleted {
+                    path,
+                    reason: e.to_string(),
+                },
+            });
+            return;
+        }
         let Some(slot) = self.slots.remove(&id) else {
             return;
         };
@@ -1119,10 +1151,8 @@ impl Scheduler {
         if let Some(record) = self.jobs.get(&job) {
             worker::remove_parts(&record.out_dir, id).await;
         }
-        if delete_output && let Some(output) = &slot.rec.output {
-            let _ = tokio::fs::remove_file(output).await;
-        }
-        let _ = self.sh.store.remove_episode(id).await;
+        let result = self.sh.store.remove_episode(id).await;
+        self.saved(id, result);
         if !self.slots.values().any(|s| s.rec.job == job) {
             self.jobs.remove(&job);
         }
@@ -1136,8 +1166,37 @@ impl Scheduler {
         slot.rec.state = state;
         slot.rec.error = error.clone();
         let (job, status) = (slot.rec.job, status_of(slot));
-        let _ = self.sh.store.set_state(id, state, error).await;
+        let result = self.sh.store.set_state(id, state, error).await;
+        self.saved(id, result);
         self.status(job, id, status);
+    }
+
+    async fn set_done(&mut self, id: EpisodeId, output: PathBuf) {
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return;
+        };
+        slot.rec.state = EpisodeState::Done;
+        slot.rec.output = Some(output.clone());
+        slot.rec.error = None;
+        let job = slot.rec.job;
+        let result = self.sh.store.finish(id, output.clone()).await;
+        self.saved(id, result);
+        self.status(job, id, Status::Done { output });
+    }
+
+    /// How writing the queue went. The scheduler's own copy is right either
+    /// way, so nothing stops; but the next start reads the file.
+    fn saved(&mut self, id: EpisodeId, result: Result<()>) {
+        let Err(e) = result else {
+            self.unsaved = false;
+            return;
+        };
+        log::error!("episode {}: the queue was not saved: {e}", id.0);
+        if !std::mem::replace(&mut self.unsaved, true) {
+            self.sh.emit(Event::NotSaved {
+                reason: e.to_string(),
+            });
+        }
     }
 
     fn status(&self, job: JobId, episode: EpisodeId, status: Status) {

@@ -40,6 +40,8 @@ use url::Url;
 
 /// How long a toast stays.
 const TOAST_SECS: f64 = 5.0;
+/// For what asks something of the user: long enough to read twice.
+const LONG_TOAST_SECS: f64 = 15.0;
 
 /// What background work sends to the window.
 pub(crate) enum Msg {
@@ -380,6 +382,8 @@ impl Gui {
                     self.toast((self.t.batch_done)(done, failed), failed > 0);
                 }
             }
+            Effect::Say(notice) => self.toast_for(self.t.notice(&notice), true, LONG_TOAST_SECS),
+            Effect::NotSaved => self.toast_for(self.t.not_saved.to_owned(), true, LONG_TOAST_SECS),
             Effect::Resync => {
                 if let Ok(jobs) = self.desktop.rt.block_on(self.desktop.engine.snapshot()) {
                     self.model.load(jobs, now);

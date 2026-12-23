@@ -127,6 +127,8 @@ pub struct Text {
     pub audio_separate: &'static str,
     pub short_duration: fn(f64, f64) -> String,
     pub not_replaced: fn(&str) -> String,
+    pub not_deleted: fn(&str) -> String,
+    pub not_saved: &'static str,
     pub left: fn(&str) -> String,
 
     pub counts: fn(usize, usize, usize, usize) -> String,
@@ -453,6 +455,14 @@ pub static EN: Text = Text {
     not_replaced: |name| {
         format!("The old file was in use and could not be replaced: saved as {name}")
     },
+    not_deleted: |name| {
+        format!(
+            "Could not delete {name}: it may be open in a player. It stays in the list; close it \
+             and remove it again"
+        )
+    },
+    not_saved: "The queue could not be saved: the disk may be full. Free some space, or finished \
+                videos may download again after a restart",
     left: |t| format!("{t} left"),
     counts: |d, q, ok, f| {
         let mut s = format!("{d} downloading · {q} queued · {ok} done");
@@ -849,6 +859,10 @@ pub static ZH_TW: Text = Text {
         format!("實際只有 {actual:.0} 秒，清單寫 {expected:.0} 秒：可能缺了一段")
     },
     not_replaced: |name| format!("舊檔正在使用中，沒辦法覆蓋：改存成「{name}」"),
+    not_deleted: |name| {
+        format!("沒辦法刪除「{name}」：可能正在播放中。它還留在清單裡，關掉播放器後再移除一次")
+    },
+    not_saved: "佇列存不進硬碟，可能是空間滿了。請清出一些空間，不然重新啟動後可能會重複下載已完成的影片",
     left: |t| format!("剩 {t}"),
     counts: |d, q, ok, f| {
         let mut s = format!("下載中 {d} · 排隊 {q} · 完成 {ok}");
@@ -1152,6 +1166,9 @@ impl Text {
             Notice::ShortDuration { expected, actual } => (self.short_duration)(*expected, *actual),
             Notice::NotReplaced { path, .. } => {
                 (self.not_replaced)(&path.file_name().unwrap_or_default().to_string_lossy())
+            }
+            Notice::NotDeleted { path, .. } => {
+                (self.not_deleted)(&path.file_name().unwrap_or_default().to_string_lossy())
             }
         }
     }

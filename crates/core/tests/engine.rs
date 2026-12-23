@@ -761,6 +761,75 @@ async fn removing_a_paused_episode_deletes_its_partial_files() {
     );
 }
 
+/// A folder nothing can be deleted from, as a file open in a player on
+/// Windows cannot.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_cannot_be_deleted_keeps_its_place_in_the_queue() {
+    use std::os::unix::fs::PermissionsExt;
+    let lock = |dir: &Path, on: bool| {
+        let mode = if on { 0o555 } else { 0o755 };
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let cdn = FakeCdn::start().await;
+    cdn.serve("/movie.mp4", vec![1u8; 2000]);
+    let mut h = harness("undeletable").await;
+    let url = cdn.url("/movie.mp4");
+    let ep = h.add(&url, &url).await;
+    let output = h.done(ep).await;
+    let remove = || Command::Remove {
+        target: Target::All,
+        delete_output: true,
+    };
+    lock(output.parent().unwrap(), true);
+    h.engine.send(remove());
+    let notice = h
+        .until("the refusal", |e| {
+            matches!(e, Event::Notice { .. } | Event::Removed { .. })
+        })
+        .await;
+    lock(output.parent().unwrap(), false);
+    assert!(
+        matches!(&notice, Event::Notice { notice: Notice::NotDeleted { path, .. }, .. } if *path == output),
+        "{notice:?}"
+    );
+    let jobs = h.engine.snapshot().await.unwrap();
+    assert!(matches!(jobs[0].episodes[0].status, Status::Done { .. }));
+
+    h.engine.send(remove());
+    h.until("the removal", |e| matches!(e, Event::Removed { .. }))
+        .await;
+    assert!(!output.exists(), "the second try deletes it");
+}
+
+#[tokio::test]
+async fn a_queue_that_cannot_be_written_is_said_once_and_downloads_go_on() {
+    let cdn = FakeCdn::start().await;
+    for i in 0..2 {
+        cdn.serve(&format!("/{i}.mp4"), vec![1u8; 2000]);
+    }
+    let mut h = harness("unsaved").await;
+    // Every change of an episode's state now fails, as on a full disk.
+    rusqlite::Connection::open(h.dir.join("queue.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE UPDATE OF state ON episode
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    let mut said = 0;
+    for i in 0..2 {
+        let url = cdn.url(&format!("/{i}.mp4"));
+        let ep = h.add(&url, &url).await;
+        h.until("the end", |e| {
+            said += usize::from(matches!(e, Event::NotSaved { .. }));
+            matches!(e, Event::Status { episode, status: Status::Done { .. }, .. } if *episode == ep)
+        })
+        .await;
+    }
+    assert_eq!(said, 1);
+}
+
 #[tokio::test]
 async fn a_transient_failure_waits_and_retries_by_itself() {
     let cdn = FakeCdn::start().await;

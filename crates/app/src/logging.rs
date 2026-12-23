@@ -274,6 +274,8 @@ fn record(event: &Event) {
         Event::Idle { done, failed } => {
             log::info!(target: QUEUE, "batch over: {done} done, {failed} failed")
         }
+        // The engine logged it, with the episode.
+        Event::NotSaved { .. } => {}
         Event::Progress(_) => {}
     }
 }

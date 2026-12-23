@@ -263,7 +263,16 @@ async fn dispatch(cmd: Cmd) -> Result<ExitCode, String> {
                 target: Target::Job(JobId(job)),
                 delete_output: delete_files,
             };
-            change(&engine, remove).await?
+            let mut events = engine.subscribe();
+            let code = change(&engine, remove).await?;
+            let mut kept = false;
+            while let Ok(event) = events.try_recv() {
+                if let Event::Notice { notice, .. } = event {
+                    eprintln!("{}", describe(&notice));
+                    kept |= matches!(notice, Notice::NotDeleted { .. });
+                }
+            }
+            if kept { ExitCode::FAILURE } else { code }
         }
         Cmd::Report => {
             let jobs = snapshot(&engine).await?;
@@ -691,6 +700,10 @@ impl Shown {
             Event::Held(true) => self
                 .line
                 .say("waiting  outside the download hours (settings: schedule)"),
+            Event::NotSaved { reason } => self.line.say(&format!(
+                "warning  the queue could not be saved ({reason}); free some space, or finished \
+                 downloads may start again next time"
+            )),
             Event::Held(false) => self.line.say("resumed  the download hours have begun"),
             Event::Idle { done, failed } => {
                 self.done += done;
@@ -773,6 +786,11 @@ fn describe(notice: &Notice) -> String {
         ),
         Notice::NotReplaced { path, reason } => format!(
             "the old file could not be replaced ({reason}); saved as {}",
+            path.display()
+        ),
+        Notice::NotDeleted { path, reason } => format!(
+            "{} could not be deleted ({reason}); it stays in the queue, so close what uses it \
+             and remove it again",
             path.display()
         ),
     }

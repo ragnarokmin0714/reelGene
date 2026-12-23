@@ -90,6 +90,11 @@ impl Counts {
 pub enum Effect {
     /// The batch is over.
     BatchDone { done: usize, failed: usize },
+    /// Something the user asked for did not happen: worth more than the
+    /// mark on its row.
+    Say(Notice),
+    /// The queue could not be written.
+    NotSaved,
     /// Events were missed; take a fresh snapshot.
     Resync,
 }
@@ -154,7 +159,9 @@ impl Model {
             Event::Notice {
                 episode, notice, ..
             } => {
+                let said = matches!(notice, Notice::NotDeleted { .. }).then(|| notice.clone());
                 self.episode_mut(episode)?.notice = Some(notice);
+                return said.map(Effect::Say);
             }
             Event::Removed { job, episode } => {
                 if let Some(j) = self.jobs.iter_mut().find(|j| j.id == job) {
@@ -178,6 +185,7 @@ impl Model {
                 ep.title = title;
                 ep.status = Status::Done { output };
             }
+            Event::NotSaved { .. } => return Some(Effect::NotSaved),
             Event::Running(r) => self.running = r,
             Event::Held(h) => self.held = h,
             Event::Idle { done, failed } => return Some(Effect::BatchDone { done, failed }),
