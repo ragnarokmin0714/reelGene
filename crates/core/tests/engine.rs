@@ -1745,6 +1745,21 @@ fn put_pasted(cdn: &FakeCdn, iv: &[u8; 16]) -> String {
 }
 
 #[tokio::test]
+async fn a_key_that_does_not_fit_fails_early_instead_of_saving_noise() {
+    let cdn = FakeCdn::start().await;
+    put_episode(&cdn, 40, 0);
+    // Sixteen bytes, but not the key: what a site that scrambles it sends.
+    cdn.serve("/key.bin", vec![0x42; 16]);
+    let mut h = harness("wrong-key").await;
+    let url = cdn.url("/index.m3u8");
+    let ep = h.add(&url, &url).await;
+    let error = h.failed(ep).await;
+    assert!(error.contains("key"), "{error}");
+    let fetched: usize = (0..40).map(|i| seg_hits(&cdn, i)).sum();
+    assert!(fetched < 40, "one is enough to know, not all {fetched}");
+}
+
+#[tokio::test]
 async fn a_pasted_playlist_is_checked_then_downloaded_and_decrypted() {
     use reelgene_core::resolver::pasted::{self, Stage};
     let cdn = FakeCdn::start().await;

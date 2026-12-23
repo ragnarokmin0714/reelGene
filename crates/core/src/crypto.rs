@@ -4,11 +4,9 @@
 //! reelhold unchanged in behaviour.
 
 use crate::error::{Error, Result};
+use crate::mux;
 use aes::Aes128;
-use cbc::cipher::{
-    BlockModeDecrypt, KeyIvInit,
-    block_padding::{NoPadding, Pkcs7},
-};
+use cbc::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
 
 type Aes128CbcDec = cbc::Decryptor<Aes128>;
 
@@ -27,15 +25,20 @@ pub fn decrypt_aes128(key: &[u8; 16], iv: &[u8; 16], buf: &mut Vec<u8>) -> Resul
     if buf.is_empty() {
         return Ok(());
     }
-    let n = match Aes128CbcDec::new(key.into(), iv.into()).decrypt_padded::<Pkcs7>(buf) {
-        Ok(pt) => pt.len(),
+    let unpadded = Aes128CbcDec::new(key.into(), iv.into())
+        .decrypt_padded::<Pkcs7>(buf)
+        .map(|plain| plain.len());
+    let n = match unpadded {
+        Ok(n) => n,
+        // Decrypted in place before its padding was looked at: `buf` holds the
+        // plaintext already, and decrypting it again would make noise of it.
+        // Some packagers do not pad the final block at all, which is fine; a
+        // key that does not fit fails here too, and gives noise.
+        Err(_) if mux::looks_like_media(buf) => buf.len(),
         Err(_) => {
-            // Some packagers emit segments whose final block is not padded at all.
-            // A raw block decrypt keeps those playable instead of failing the episode.
-            Aes128CbcDec::new(key.into(), iv.into())
-                .decrypt_padded::<NoPadding>(buf)
-                .map_err(|_| Error::Decrypt("AES-128 decrypt failed (wrong key?)".into()))?
-                .len()
+            return Err(Error::Decrypt(
+                "the key or IV does not fit this video".into(),
+            ));
         }
     };
     buf.truncate(n);
@@ -87,12 +90,22 @@ mod tests {
     }
 
     #[test]
-    fn unpadded_ciphertext_falls_back_instead_of_failing() {
+    fn an_unpadded_segment_is_kept_as_it_was() {
         let (key, iv) = ([9u8; 16], [0u8; 16]);
-        let mut ct = encrypt(&key, &iv, &[0x5Au8; 48]);
-        ct.truncate(48); // drop the pad block, leaving a valid block multiple
-        assert!(decrypt_aes128(&key, &iv, &mut ct).is_ok());
-        assert_eq!(ct.len(), 48);
+        let mut plain = vec![0x5Au8; 188 * 4];
+        plain.iter_mut().step_by(188).for_each(|b| *b = 0x47);
+        let mut ct = encrypt(&key, &iv, &plain);
+        ct.truncate(plain.len()); // drop the pad block
+        decrypt_aes128(&key, &iv, &mut ct).unwrap();
+        assert_eq!(ct, plain);
+    }
+
+    #[test]
+    fn a_key_that_does_not_fit_is_refused_not_saved_as_noise() {
+        let (key, iv) = ([9u8; 16], [0u8; 16]);
+        let mut ct = encrypt(&key, &iv, &[0x47u8; 188 * 4]);
+        let e = decrypt_aes128(&[8; 16], &iv, &mut ct).unwrap_err();
+        assert!(matches!(e, Error::Decrypt(_)), "{e}");
     }
 
     #[test]

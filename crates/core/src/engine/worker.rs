@@ -341,6 +341,8 @@ impl Worker<'_> {
                     }
                     // Every other segment would hit the same expired signature.
                     Some(Err(e)) if e.is_expired_url() => return Err(e),
+                    // Nor does a key that does not fit one fit the others.
+                    Some(Err(e @ Error::Decrypt(_))) => return Err(e),
                     // Keep going: the rest is saved, and a retry only needs this one.
                     Some(Err(e)) => {
                         first_error.get_or_insert(e);
