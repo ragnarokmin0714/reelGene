@@ -1,0 +1,19 @@
+# A small desktop to try reelgene's tray on: a panel that shows tray icons, on
+# X11 (Xfce) and on Wayland (sway with waybar). reelgene itself is not in here;
+# run.sh lends it read-only. Ubuntu 24.04 because a program built on the
+# development machine or by CI needs its glibc.
+FROM docker.io/library/ubuntu:24.04
+
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      dbus python3-gi gir1.2-gtk-3.0 ca-certificates \
+      xvfb xfwm4 xfce4-panel xfconf x11-utils wmctrl \
+      sway waybar grim \
+      libegl1 libgl1 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
+      libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libx11-xcb1 \
+      adwaita-icon-theme fonts-dejavu-core fonts-wqy-microhei \
+ && rm -rf /var/lib/apt/lists/* \
+ && dbus-uuidgen > /etc/machine-id
+
+# Never root, not even inside.
+USER ubuntu

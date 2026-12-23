@@ -30,7 +30,11 @@ for later is in `ROADMAP.md`.
 - **The window is seen in pictures, not on a desktop.** The kittest
   screenshots (`--features screenshots`) and, on 2026-12-05, the real
   binary on a private Xvfb display (Mesa EGL, software GL) with Chinese
-  titles. Never seen: the tray, sounds, display scaling, a compositor.
+  titles. The tray has run since 2026-12-23 in a container
+  (`tests/tray/run.sh`): Xfce's panel on X11, sway with waybar on Wayland,
+  with software drawing. Never seen: a person's own desktop (GNOME, KDE),
+  sounds, display scaling; nor a real mouse click on the icon, since the
+  test sends what the panel sends on one.
 - The browser extension ran in a real Chromium 141 (Playwright's arm64
   build) on 2026-11-10: found an HLS playlist with its Referer, the popup
   sent it over Native Messaging, and `reelgene run` downloaded it from a CDN
@@ -52,6 +56,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings   # exactly what CI runs
 cargo fmt --all
 cargo deny check
+tests/tray/run.sh     # the tray on real panels, in a container (needs podman)
 ```
 
 ## Hard rules
@@ -701,6 +706,7 @@ src/                    package `reelgene`: the executable
 extension/              the browser extension (MV3), built into the program
   sniff.js              what counts as a video link (node --test: test/)
 tests/cli.rs            the real binary against a local server
+tests/tray/             the real binary's tray, on two desktops in a container
 crates/core/            package `reelgene-core`: the engine, no UI
   src/error.rs          one typed error; is_transient / is_expired_url
   src/net.rs            redact, is_private, may_follow
@@ -746,6 +752,19 @@ changed playlists, DRM, the local-network guard — has an end-to-end test
 there. GUI tests use English strings (the test context has no CJK fonts; the
 one Chinese test allows missing glyphs) and must give every input widget an
 accessible name, which kittest checks.
+
+**The tray** (`tests/tray/`) needs a panel that shows tray icons, which
+neither CI's tests nor Xvfb alone have, so it runs by hand: after touching
+`tray.rs`, `run`'s window loop, closing, or upgrading eframe or ksni.
+`run.sh` starts the program in a rootless podman container and `inside.py`
+drives it over D-Bus: the icon drawn, closing to the tray and back, a second
+start, Start/Stop, Quit, a restarted panel, Chinese, the setting switched
+off, no tray at all. About ten seconds a desktop; look at the screenshots in
+`target/tray/`. The container gets no network, home folder, display or D-Bus
+of the host, and gives its results back as a tar on stdout. Its first run
+found that on Wayland, with the window closed, Stop stayed "Stop" and could
+not be undone from the tray: only the window told the menu. On Linux the menu
+now follows the queue itself (`Desktop::watch_running`).
 
 ## Conventions
 

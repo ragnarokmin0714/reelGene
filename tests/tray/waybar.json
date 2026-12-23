@@ -1,0 +1,8 @@
+{
+  "layer": "top",
+  "position": "top",
+  "height": 32,
+  "modules-left": ["sway/window"],
+  "modules-right": ["tray"],
+  "tray": { "icon-size": 22, "spacing": 6 }
+}
