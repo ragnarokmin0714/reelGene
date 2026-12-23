@@ -125,7 +125,21 @@ pub fn init(data_dir: &Path) {
     };
     if log::set_boxed_logger(Box::new(logger)).is_ok() {
         log::set_max_level(LevelFilter::Info);
+        log_panics();
     }
+}
+
+/// A panic's message goes to stderr, which nobody sees: a browser keeps none
+/// of it, and a window on Windows has none. Without this the window was just
+/// gone, and a problem report said nothing of it.
+fn log_panics() {
+    let shown = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        log::error!("crashed ({}): {info}", thread.name().unwrap_or("unnamed"));
+        log::logger().flush();
+        shown(info);
+    }));
 }
 
 fn log_files(dir: &Path) -> Vec<PathBuf> {
@@ -300,6 +314,24 @@ mod tests {
         assert_eq!(recent(&dir, 3), ["b", "c", "d"]);
         assert_eq!(recent(&dir, 10), ["a", "b", "c", "d"]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_crash_is_in_the_log() {
+        let data = scratch("crash");
+        init(&data);
+        let crashed = std::thread::Builder::new()
+            .name("window".into())
+            .spawn(|| panic!("no such row"))
+            .unwrap()
+            .join();
+        assert!(crashed.is_err());
+        let text = recent(&dir(&data), 100).join("\n");
+        assert!(
+            text.contains("crashed (window)") && text.contains("no such row"),
+            "{text}"
+        );
+        assert!(text.contains("logging.rs:"), "and where: {text}");
     }
 
     fn write(logger: &FileLog, text: &str) {

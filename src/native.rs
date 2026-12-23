@@ -33,7 +33,6 @@ pub fn caller() -> Option<String> {
 pub fn run(rt: &tokio::runtime::Runtime, caller: &str) -> ExitCode {
     if let Ok(places) = Places::detect() {
         reelgene_app::logging::init(&places.data_dir);
-        log_panics();
     }
     // The browser only starts us for the extension the manifest allows; one
     // that is not ours means something else started the program.
@@ -76,16 +75,6 @@ pub fn run(rt: &tokio::runtime::Runtime, caller: &str) -> ExitCode {
         }
         answered += 1;
     }
-}
-
-/// A panic's message goes to stderr, which no browser keeps: log it too.
-fn log_panics() {
-    let shown = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        log::error!("crashed: {info}");
-        log::logger().flush();
-        shown(info);
-    }));
 }
 
 async fn answer(message: &[u8]) -> Answer {
