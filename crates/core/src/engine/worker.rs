@@ -139,6 +139,10 @@ struct TrackPlan {
     segments: usize,
     first: Option<u64>,
     init: bool,
+    /// Written only when there are several, so that a plan stored before
+    /// they were counted still matches and its progress is kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inits: Option<usize>,
     duration_ms: u64,
 }
 
@@ -147,10 +151,42 @@ impl TrackPlan {
         Self {
             segments: m.segments.len(),
             first: m.segments.first().map(|s| s.seq),
-            init: m.init.is_some(),
+            init: !m.inits.is_empty(),
+            inits: (m.inits.len() > 1).then_some(m.inits.len()),
             duration_ms: (m.duration() * 1000.0).round() as u64,
         }
     }
+}
+
+/// An init section as fetched.
+struct Init {
+    path: PathBuf,
+    body: Vec<u8>,
+}
+
+/// Segments in a row that one init section decodes (none for MPEG-TS).
+struct Run<'a> {
+    init: Option<&'a Init>,
+    segments: Vec<&'a hls::Segment>,
+}
+
+/// Told apart by the init sections' bytes: some playlists give the same one
+/// another address after every break.
+fn runs<'a>(m: &'a MediaPlaylist, inits: &'a [Init]) -> Vec<Run<'a>> {
+    let mut runs: Vec<Run> = Vec::new();
+    for segment in &m.segments {
+        let init = segment.init.and_then(|i| inits.get(i));
+        match runs.last_mut() {
+            Some(run) if run.init.map(|i| &i.body) == init.map(|i| &i.body) => {
+                run.segments.push(segment);
+            }
+            _ => runs.push(Run {
+                init,
+                segments: vec![segment],
+            }),
+        }
+    }
+    runs
 }
 
 type KeyCache = Mutex<HashMap<Url, [u8; 16]>>;
@@ -185,7 +221,7 @@ impl Worker<'_> {
             if m.segments.is_empty() {
                 return Err(Error::Playlist("the playlist lists no segments".into()));
             }
-            let init = m.init.iter().map(|i| (&i.url, i.key.as_ref()));
+            let init = m.inits.iter().map(|i| (&i.url, i.key.as_ref()));
             let segs = m.segments.iter().map(|s| (&s.url, s.key.as_ref()));
             for (url, key) in init.chain(segs) {
                 self.follow(&r.url, url)?;
@@ -250,8 +286,25 @@ impl Worker<'_> {
             }
         }
 
+        let keys = KeyCache::default();
+        // Small and without a sequence number, so fetched every time; and
+        // first, as they decide how the parts can be joined.
+        let mut inits: HashMap<Track, Vec<Init>> = HashMap::new();
+        for (track, m) in &tracks {
+            let fetched = self.inits(*track, m, headers, &keys).await?;
+            inits.insert(*track, fetched);
+        }
+        let main_runs = runs(&main, &inits[&Track::Main]);
+        let audio_runs = audio.as_ref().map(|a| runs(a, &inits[&Track::Audio]));
+        let several = main_runs.len() > 1 || audio_runs.as_ref().is_some_and(|r| r.len() > 1);
+        if several && self.sh.ffmpeg().is_none() {
+            return Err(Error::NeedsFfmpeg);
+        }
+
         // Joining copies every part once more, and remuxing copies the result.
-        let copies = if self.sh.ffmpeg().is_some() && (main.init.is_none() || audio.is_some()) {
+        let copies = if several {
+            3
+        } else if self.sh.ffmpeg().is_some() && (main.inits.is_empty() || audio.is_some()) {
             2
         } else {
             1
@@ -268,26 +321,6 @@ impl Worker<'_> {
         self.status(Status::Downloading);
         let mut meter = Meter::new();
         self.progress(&mut meter, bytes, Some((done, total)), true);
-        let keys = KeyCache::default();
-
-        // Init sections are small and carry no sequence number: fetched every time.
-        let mut init_sizes: HashMap<Track, u64> = HashMap::new();
-        for (track, m) in &tracks {
-            if let Some(init) = &m.init {
-                let body = self
-                    .fetch(
-                        &init.url,
-                        init.byterange,
-                        init.key.as_ref(),
-                        None,
-                        headers,
-                        &keys,
-                    )
-                    .await?;
-                write_atomic(&self.init_path(*track), &body).await?;
-                init_sizes.insert(*track, body.len() as u64);
-            }
-        }
 
         let this = &*self;
         let mut results = futures::stream::iter(todo)
@@ -362,34 +395,100 @@ impl Worker<'_> {
         }
 
         self.status(Status::Assembling);
-        let expected = |track: Track, m: &MediaPlaylist| {
-            init_sizes.get(&track).copied().unwrap_or(0)
-                + m.segments
-                    .iter()
-                    .map(|s| sizes.get(&(track, s.seq)).copied().unwrap_or(0))
-                    .sum::<u64>()
-        };
-        let main_ext = if main.init.is_some() { "mp4" } else { "ts" };
-        let main_file = self.dir.join(format!("main.{main_ext}"));
-        let joined = mux::concat(&self.parts(Track::Main, &main), &main_file).await?;
-        self.check_joined(joined, expected(Track::Main, &main))
-            .await?;
-        let audio_file = match &audio {
-            Some(a) => {
-                let path = self.dir.join(format!("audio.{}", audio_ext(a)));
-                let joined = mux::concat(&self.parts(Track::Audio, a), &path).await?;
-                self.check_joined(joined, expected(Track::Audio, a)).await?;
-                Some(path)
-            }
+        let (main_file, main_ext) = self.join(Track::Main, &main, &main_runs, &sizes).await?;
+        let audio_file = match audio.as_ref().zip(audio_runs) {
+            Some((a, runs)) => Some(self.join(Track::Audio, a, &runs, &sizes).await?.0),
             None => None,
         };
         // Across a discontinuity the timestamps start over: no length to read.
-        let continuous = !main.segments.iter().any(|s| s.discontinuity);
+        let continuous = !several && !main.segments.iter().any(|s| s.discontinuity);
         if main_ext == "ts" && continuous {
             self.check_duration(&main_file, main.duration()).await;
         }
         self.assemble(main_file, main_ext, audio_file, continuous)
             .await
+    }
+
+    /// Fetch a track's init sections.
+    async fn inits(
+        &self,
+        track: Track,
+        m: &MediaPlaylist,
+        headers: &[(String, String)],
+        keys: &KeyCache,
+    ) -> Result<Vec<Init>> {
+        let mut out: Vec<Init> = Vec::with_capacity(m.inits.len());
+        for (i, init) in m.inits.iter().enumerate() {
+            let key = init.key.as_ref();
+            let body = self
+                .fetch(&init.url, init.byterange, key, None, headers, keys)
+                .await?;
+            let path = self.dir.join(format!("{}-init{i}.part", track.as_str()));
+            write_atomic(&path, &body).await?;
+            out.push(Init { path, body });
+        }
+        Ok(out)
+    }
+
+    /// Join a track's parts into one file, and say what it is. A video
+    /// encoded one way throughout is joined as it is. One that changes
+    /// partway is joined run by run, each made MPEG-TS first: players take
+    /// an MP4's first init section for the whole of it, so with the film's
+    /// after an advert's, everything past the advert came out broken.
+    async fn join(
+        &self,
+        track: Track,
+        m: &MediaPlaylist,
+        runs: &[Run<'_>],
+        sizes: &HashMap<(Track, u64), u64>,
+    ) -> Result<(PathBuf, &'static str)> {
+        let name = track.as_str();
+        let native = match track {
+            Track::Main if m.inits.is_empty() => "ts",
+            Track::Main => "mp4",
+            Track::Audio => audio_ext(m),
+        };
+        let mut joined = Vec::new();
+        for (i, run) in runs.iter().enumerate() {
+            let file = match runs.len() {
+                1 => self.dir.join(format!("{name}.{native}")),
+                _ => self.dir.join(format!("{name}-run{i}.part")),
+            };
+            let init = run.init.map(|i| i.path.clone());
+            let segments = run.segments.iter().map(|s| self.segment_path(track, s.seq));
+            let parts: Vec<PathBuf> = init.into_iter().chain(segments).collect();
+            let expected = run.init.map_or(0, |i| i.body.len() as u64)
+                + run
+                    .segments
+                    .iter()
+                    .map(|s| sizes.get(&(track, s.seq)).copied().unwrap_or(0))
+                    .sum::<u64>();
+            let wrote = mux::concat(&parts, &file).await?;
+            self.check_joined(wrote, expected).await?;
+            joined.push(file);
+        }
+        if let [file] = &joined[..] {
+            return Ok((file.clone(), native));
+        }
+        let ffmpeg = self.sh.ffmpeg().ok_or(Error::NeedsFfmpeg)?;
+        let mut pieces = Vec::new();
+        for file in joined {
+            let ts = file.with_extension("ts");
+            ffmpeg.to_ts(&file, &ts, self.cancel).await?;
+            let _ = tokio::fs::remove_file(&file).await;
+            pieces.push(ts);
+        }
+        let whole = self.dir.join(format!("{name}.ts"));
+        mux::concat(&pieces, &whole).await?;
+        for piece in pieces {
+            let _ = tokio::fs::remove_file(&piece).await;
+        }
+        log::info!(
+            "episode {}: {name} joined from {} runs encoded differently",
+            self.ep.id.0,
+            runs.len()
+        );
+        Ok((whole, "ts"))
     }
 
     async fn media(&self, url: &Url, headers: &[(String, String)]) -> Result<MediaPlaylist> {
@@ -723,19 +822,8 @@ impl Worker<'_> {
         }
     }
 
-    fn parts(&self, track: Track, m: &MediaPlaylist) -> Vec<PathBuf> {
-        let init = m.init.as_ref().map(|_| self.init_path(track));
-        init.into_iter()
-            .chain(m.segments.iter().map(|s| self.segment_path(track, s.seq)))
-            .collect()
-    }
-
     fn segment_path(&self, track: Track, seq: u64) -> PathBuf {
         self.dir.join(format!("{}-{seq:010}.part", track.as_str()))
-    }
-
-    fn init_path(&self, track: Track) -> PathBuf {
-        self.dir.join(format!("{}-init.part", track.as_str()))
     }
 
     /// A public page may not lead into the local network (see `net::may_follow`).
@@ -836,7 +924,7 @@ impl Room {
 }
 
 fn audio_ext(m: &MediaPlaylist) -> &'static str {
-    if m.init.is_some() {
+    if !m.inits.is_empty() {
         "m4a"
     } else if m.segments[0]
         .url

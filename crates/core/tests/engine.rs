@@ -334,6 +334,78 @@ async fn ts_is_kept_with_a_notice_when_there_is_no_ffmpeg() {
     );
 }
 
+/// A film with an advert before it, each with an init section of its own.
+fn put_advert_and_film(cdn: &FakeCdn, ad: &str, film: &str) {
+    cdn.serve(
+        "/index.m3u8",
+        "#EXTM3U\n#EXT-X-TARGETDURATION:4\n\
+         #EXT-X-MAP:URI=\"ad.mp4\"\n#EXTINF:4,\na.m4s\n#EXT-X-DISCONTINUITY\n\
+         #EXT-X-MAP:URI=\"film.mp4\"\n#EXTINF:4,\nb.m4s\n#EXTINF:4,\nc.m4s\n#EXT-X-ENDLIST\n",
+    );
+    cdn.serve("/ad.mp4", format!("\0\0\0\x10ftyp{ad}"));
+    cdn.serve("/film.mp4", format!("\0\0\0\x10ftyp{film}"));
+    for piece in ["a", "b", "c"] {
+        cdn.serve(
+            &format!("/{piece}.m4s"),
+            format!("[moof {piece}]").replace('[', "\0"),
+        );
+    }
+}
+
+#[tokio::test]
+async fn one_init_section_under_two_addresses_joins_as_one() {
+    let cdn = FakeCdn::start().await;
+    put_advert_and_film(&cdn, "same....", "same....");
+    let mut h = harness("same-init").await;
+    let url = cdn.url("/index.m3u8");
+    let ep = h.add(&url, &url).await;
+    let output = h.done(ep).await;
+    assert_eq!(
+        std::fs::read_to_string(&output).unwrap(),
+        "\0\0\0\x10ftypsame....\0moof a]\0moof b]\0moof c]",
+        "the init section once, and no ffmpeg needed"
+    );
+}
+
+#[tokio::test]
+async fn a_video_that_changes_format_partway_asks_for_ffmpeg_before_downloading() {
+    let cdn = FakeCdn::start().await;
+    put_advert_and_film(&cdn, "advert..", "film....");
+    let mut h = harness("two-inits").await;
+    let url = cdn.url("/index.m3u8");
+    let ep = h.add(&url, &url).await;
+    let error = h.failed(ep).await;
+    assert!(error.contains("reelgene ffmpeg"), "{error}");
+    assert!(cdn.hits("/b.m4s").is_empty(), "nothing fetched in vain");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_video_that_changes_format_partway_is_joined_run_by_run() {
+    let cdn = FakeCdn::start().await;
+    put_advert_and_film(&cdn, "advert..", "film....");
+    let tools = scratch("two-inits-tools");
+    let ffmpeg = fake_ffmpeg(&tools, true).await;
+    let mut h = harness_with("two-inits-joined", |cfg| cfg.ffmpeg = Some(ffmpeg)).await;
+    let url = cdn.url("/index.m3u8");
+    let ep = h.add(&url, &url).await;
+    let output = h.done(ep).await;
+    let saved = std::fs::read(&output).unwrap();
+    // The stand-in puts an MP4's start before whatever it is given: once for
+    // each run, once more for the whole.
+    let run = |body: &str| [mp4_head(), body.as_bytes().to_vec()].concat();
+    let expected = [
+        mp4_head(),
+        run("\0\0\0\x10ftypadvert..\0moof a]"),
+        run("\0\0\0\x10ftypfilm....\0moof b]\0moof c]"),
+    ]
+    .concat();
+    assert!(saved == expected, "each run after its own init section");
+    assert!(output.extension().is_some_and(|e| e == "mp4"));
+    assert!(!h.out().join(".reelgene").exists());
+    std::fs::remove_dir_all(&tools).ok();
+}
+
 /// The start of an MP4 whose media runs to the end of the file: a picture
 /// track, two seconds long.
 #[cfg(unix)]

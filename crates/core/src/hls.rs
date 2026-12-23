@@ -56,7 +56,9 @@ pub struct MediaPlaylist {
     /// `#EXT-X-ENDLIST` present. Without it the playlist is live and its segment
     /// list will shift under us, which makes resume meaningless.
     pub is_vod: bool,
-    pub init: Option<InitSection>,
+    /// The init sections its segments use, each once, in order of use. More
+    /// than one when the encoding changes partway, as it does for an advert.
+    pub inits: Vec<InitSection>,
     pub segments: Vec<Segment>,
 }
 
@@ -66,7 +68,7 @@ impl MediaPlaylist {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitSection {
     pub url: Url,
     pub byterange: Option<ByteRange>,
@@ -83,6 +85,9 @@ pub struct Segment {
     pub duration: f64,
     pub byterange: Option<ByteRange>,
     pub key: Option<KeyInfo>,
+    /// The init section it is decoded with, as a place in
+    /// `MediaPlaylist::inits`; `None` for MPEG-TS and packed audio.
+    pub init: Option<usize>,
     /// `#EXT-X-DISCONTINUITY` precedes this segment (timestamps restart).
     pub discontinuity: bool,
 }
@@ -187,6 +192,7 @@ fn parse_media(text: &str, base: &Url) -> Result<MediaPlaylist> {
     let mut pl = MediaPlaylist::default();
     let mut seq = 0u64;
     let mut cur_key: Option<KeyInfo> = None;
+    let mut cur_init: Option<InitSection> = None;
     let mut cur_dur = 0f64;
     let mut cur_range: Option<ByteRange> = None;
     let mut discontinuity = false;
@@ -224,7 +230,7 @@ fn parse_media(text: &str, base: &Url) -> Result<MediaPlaylist> {
                     offset: if br.offset == u64::MAX { 0 } else { br.offset },
                     ..br
                 });
-            pl.init = Some(InitSection {
+            cur_init = Some(InitSection {
                 url,
                 byterange,
                 key: cur_key.clone(),
@@ -251,12 +257,20 @@ fn parse_media(text: &str, base: &Url) -> Result<MediaPlaylist> {
             if let Some(br) = byterange {
                 last_end.insert(url.as_str().to_owned(), br.offset + br.length);
             }
+            // A playlist repeats the same one after every advert.
+            let init = cur_init.as_ref().map(|init| {
+                pl.inits.iter().position(|i| i == init).unwrap_or_else(|| {
+                    pl.inits.push(init.clone());
+                    pl.inits.len() - 1
+                })
+            });
             pl.segments.push(Segment {
                 seq,
                 url,
                 duration: cur_dur,
                 byterange,
                 key: cur_key.clone(),
+                init,
                 discontinuity: std::mem::take(&mut discontinuity),
             });
             seq += 1;
@@ -560,7 +574,7 @@ mod tests {
             "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"720\"\n#EXTINF:4,\n0.m4s\n#EXT-X-ENDLIST\n",
         );
         assert_eq!(
-            pl.init.unwrap().byterange.unwrap(),
+            pl.inits[0].byterange.unwrap(),
             ByteRange {
                 length: 720,
                 offset: 0
@@ -572,9 +586,22 @@ mod tests {
     fn fmp4_init_section_is_captured() {
         let pl = media("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n0.m4s\n#EXT-X-ENDLIST\n");
         assert_eq!(
-            pl.init.unwrap().url.as_str(),
+            pl.inits[0].url.as_str(),
             "https://cdn.example.com/drama/ep01/init.mp4"
         );
+    }
+
+    #[test]
+    fn each_segment_knows_the_init_section_before_it() {
+        let pl = media(
+            "#EXTM3U\n#EXTINF:4,\nad.ts\n\
+             #EXT-X-MAP:URI=\"film.mp4\"\n#EXTINF:4,\n0.m4s\n\
+             #EXT-X-MAP:URI=\"ad.mp4\"\n#EXTINF:4,\nad.m4s\n\
+             #EXT-X-MAP:URI=\"film.mp4\"\n#EXTINF:4,\n1.m4s\n#EXT-X-ENDLIST\n",
+        );
+        let used: Vec<_> = pl.segments.iter().map(|s| s.init).collect();
+        assert_eq!(used, [None, Some(0), Some(1), Some(0)]);
+        assert_eq!(pl.inits.len(), 2, "the film's is listed once");
     }
 
     #[test]

@@ -153,8 +153,13 @@ fn links(playlist: &Playlist) -> Vec<&Url> {
             m.segments
                 .iter()
                 .map(|s| &s.url)
-                .chain(m.init.iter().map(|i| &i.url))
-                .chain(m.init.iter().filter_map(|i| i.key.as_ref()).map(|k| &k.uri))
+                .chain(m.inits.iter().map(|i| &i.url))
+                .chain(
+                    m.inits
+                        .iter()
+                        .filter_map(|i| i.key.as_ref())
+                        .map(|k| &k.uri),
+                )
                 .chain(keys.map(|k| &k.uri))
                 .collect()
         }

@@ -75,6 +75,14 @@ pub enum Error {
     #[error("{0} is not installed: reelgene fetches it in Settings, or with `reelgene {0}`")]
     Missing(&'static str),
 
+    /// A video whose encoding changes partway: its runs only join through
+    /// ffmpeg. Not one of ffmpeg's own failures: there is none to use.
+    #[error(
+        "this video changes format partway, and only ffmpeg can join it: get ffmpeg in Settings \
+         (Tools) or with `reelgene ffmpeg`, keep converting to MP4 on, then retry"
+    )]
+    NeedsFfmpeg,
+
     /// A program, or the list of checksums it is checked against, failed its
     /// signature check (`tools.rs`).
     #[error("not verified: {0}")]

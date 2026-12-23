@@ -458,13 +458,30 @@ impl Ffmpeg {
     ) -> Result<()> {
         let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
         let bytes = size(video) + audio.map_or(0, size);
+        self.copy(remux_args(video, audio, out)?, bytes, cancel)
+            .await
+    }
+
+    /// Stream-copy one run of a video whose encoding changes partway into
+    /// MPEG-TS, which can be joined to the next: TS repeats what a decoder
+    /// needs to know, where an MP4 says it once, at the start.
+    pub async fn to_ts(&self, input: &Path, out: &Path, cancel: &CancellationToken) -> Result<()> {
+        let bytes = std::fs::metadata(input).map_or(0, |m| m.len());
+        self.copy(ts_args(input, out)?, bytes, cancel).await
+    }
+
+    /// Run ffmpeg on `args`, which copy about `bytes`.
+    async fn copy(
+        &self,
+        args: Vec<OsString>,
+        bytes: u64,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
         // Generous: copying runs at disk speed, far above 5 MB/s.
         let timeout = Duration::from_secs(120 + bytes / 5_000_000);
 
         let mut cmd = command(&self.path);
-        cmd.args(remux_args(video, audio, out)?)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
+        cmd.args(args).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| Error::io(&self.path, e))?;
         let mut stderr = child.stderr.take();
         let run = async {
@@ -546,38 +563,55 @@ pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 /// audio. Demuxer names; `mov` covers MP4 and M4A, `matroska` WebM.
 const INPUT_FORMATS: &str = "mpegts,mov,matroska,aac,mp3,ac3,eac3,ogg,flac,wav";
 
-fn remux_args(video: &Path, audio: Option<&Path>, out: &Path) -> Result<Vec<OsString>> {
-    let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+/// What every run of ffmpeg starts with.
+fn quiet() -> Vec<OsString> {
+    ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
         .into_iter()
         .map(OsString::from)
-        .collect();
-    let input = |args: &mut Vec<OsString>, p: &Path| -> Result<()> {
-        // Per-input options: they must precede each -i.
-        args.extend(
-            [
-                "-protocol_whitelist",
-                "file",
-                "-format_whitelist",
-                INPUT_FORMATS,
-                "-i",
-            ]
-            .map(OsString::from),
-        );
-        args.push(local_file(p)?);
-        Ok(())
-    };
-    input(&mut args, video)?;
-    let maps: &[&str] = match audio {
+        .collect()
+}
+
+/// One input, on its leash. Per-input options: they must precede each `-i`.
+fn push_input(args: &mut Vec<OsString>, path: &Path) -> Result<()> {
+    args.extend(
+        [
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            INPUT_FORMATS,
+            "-i",
+        ]
+        .map(OsString::from),
+    );
+    args.push(local_file(path)?);
+    Ok(())
+}
+
+/// `?`: a stream that is absent is fine; data and subtitle streams that MP4
+/// cannot hold are left out.
+const PICTURE_AND_SOUND: [&str; 4] = ["-map", "0:v?", "-map", "0:a?"];
+
+fn remux_args(video: &Path, audio: Option<&Path>, out: &Path) -> Result<Vec<OsString>> {
+    let mut args = quiet();
+    push_input(&mut args, video)?;
+    let maps = match audio {
         Some(a) => {
-            input(&mut args, a)?;
-            &["-map", "0:v:0", "-map", "1:a:0"]
+            push_input(&mut args, a)?;
+            ["-map", "0:v:0", "-map", "1:a:0"]
         }
-        // `?`: a stream that is absent is fine; data and subtitle streams that
-        // MP4 cannot hold are left out.
-        None => &["-map", "0:v?", "-map", "0:a?"],
+        None => PICTURE_AND_SOUND,
     };
-    args.extend(maps.iter().map(OsString::from));
+    args.extend(maps.map(OsString::from));
     args.extend(["-c", "copy", "-movflags", "+faststart", "-f", "mp4"].map(OsString::from));
+    args.push(local_file(out)?);
+    Ok(args)
+}
+
+fn ts_args(input: &Path, out: &Path) -> Result<Vec<OsString>> {
+    let mut args = quiet();
+    push_input(&mut args, input)?;
+    args.extend(PICTURE_AND_SOUND.map(OsString::from));
+    args.extend(["-c", "copy", "-f", "mpegts"].map(OsString::from));
     args.push(local_file(out)?);
     Ok(args)
 }
@@ -860,6 +894,23 @@ mod tests {
                 "{made:?}"
             );
         }
+        // Two sizes, as an advert before a film: joined through TS, whole.
+        let mut runs = Vec::new();
+        for size in ["160x120", "320x240"] {
+            let source = format!("testsrc=d=2:s={size}");
+            let (mp4, ts) = (format!("{size}.mp4"), dir.join(format!("{size}.ts")));
+            make(&["-f", "lavfi", "-i", &source, "-c:v", "mpeg2video", &mp4]);
+            ff.to_ts(&dir.join(&mp4), &ts, &cancel).await.unwrap();
+            runs.push(ts);
+        }
+        let (whole, out) = (dir.join("whole.ts"), dir.join("whole.mp4"));
+        concat(&runs, &whole).await.unwrap();
+        ff.remux(&whole, None, &out, &cancel).await.unwrap();
+        let made = mp4_streams(&out).await.unwrap();
+        assert!(
+            made.secs.is_some_and(|s| (3.5..4.5).contains(&s)),
+            "{made:?}"
+        );
         std::fs::write(dir.join("evil.ts"), "ffconcat version 1.0\nfile v.ts\n").unwrap();
         let e = ff
             .remux(&dir.join("evil.ts"), None, &dir.join("evil.mp4"), &cancel)
