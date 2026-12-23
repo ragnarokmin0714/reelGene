@@ -2003,6 +2003,25 @@ mod screens {
     #[test]
     #[ignore = "renders through wgpu; run by hand"]
     fn screens() {
+        // Windows smaller than their dialogs: the least one can be, and what
+        // a 1366x768 laptop leaves at 150 % scaling.
+        for (name, size, language) in [
+            ("small-settings", [480.0, 320.0], "zh-TW"),
+            ("small-settings-en", [560.0, 440.0], "en"),
+            ("laptop-settings-en", [900.0, 440.0], "en"),
+        ] {
+            shoot_sized(name, size, egui::Theme::Dark, language, |g| {
+                let form = g.settings_form();
+                g.dialog = Some(super::super::Dialog::Settings(Box::new(form)));
+            });
+        }
+        for (name, size) in [
+            ("small-paste", [480.0, 320.0]),
+            ("laptop-paste", [900.0, 440.0]),
+        ] {
+            shoot_sized(name, size, egui::Theme::Dark, "zh-TW", paste_window);
+        }
+
         use egui::Theme::{Dark, Light};
         shoot("empty", Dark, "en", |_| {});
         shoot("queue-dark", Dark, "en", demo);
@@ -2303,6 +2322,41 @@ mod screens {
                     h.get_by_label(t.cookies_remove).scroll_to_me();
                 },
             );
+        }
+    }
+}
+
+#[test]
+fn a_small_window_still_shows_a_dialogs_buttons() {
+    let env = env("small-window");
+    // The least a window can be, and what a 1366x768 laptop leaves at 150 %.
+    for size in [[480.0, 320.0], [560.0, 440.0], [900.0, 440.0]] {
+        let mut h = open_with(
+            Harness::builder().with_size(size),
+            desktop(&env, english(), true),
+        );
+        let seen = |h: &Harness<'static, State>, label: &str| {
+            let rect = h.get_by_label(label).rect();
+            assert!(
+                egui::Rect::from_min_size(egui::Pos2::ZERO, size.into()).contains_rect(rect),
+                "{label} at {rect:?} in {size:?}"
+            );
+        };
+        for tab in super::dialogs::TABS {
+            let gui = h.state_mut().gui.as_mut().unwrap();
+            let mut form = gui.settings_form();
+            form.tab = tab;
+            gui.dialog = Some(super::Dialog::Settings(Box::new(form)));
+            h.run_steps(5);
+            seen(&h, EN.save);
+            seen(&h, EN.cancel);
+        }
+        if size[1] > 400.0 {
+            let gui = h.state_mut().gui.as_mut().unwrap();
+            let form = super::paste::PasteForm::new(gui.t, None, None);
+            gui.dialog = Some(super::Dialog::Paste(Box::new(form)));
+            h.run_steps(5);
+            seen(&h, EN.paste_add);
         }
     }
 }

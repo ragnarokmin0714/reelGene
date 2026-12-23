@@ -583,7 +583,8 @@ pub(super) fn ui(
 ) {
     form.refresh(settings, places, queued);
     let p = theme::palette(ui);
-    ui.set_width(480.0);
+    super::dialogs::fit_width(ui, 480.0);
+    let middle = super::dialogs::Middle::new(ui, "paste", 80.0..=600.0);
     let link = form.is_link();
     let (title, about) = if link {
         (t.download_title, t.download_about)
@@ -618,172 +619,191 @@ pub(super) fn ui(
         Err(why) => line(ui, Some(Icon::Warning), p.danger, why),
     }
     ui.add_space(8.0);
-    egui::Grid::new("paste-fields")
-        .num_columns(2)
-        .spacing([12.0, 8.0])
+    let fields = egui::ScrollArea::vertical()
+        .max_height(middle.height)
         .show(ui, |ui| {
-            ui.label(t.paste_name);
-            ui.add(
-                egui::TextEdit::singleline(&mut form.title)
-                    .hint_text(&form.auto_title)
-                    .desired_width(330.0),
-            )
-            .on_hover_text(t.paste_name);
-            ui.end_row();
-            ui.label(t.paste_episode);
-            ui.horizontal(|ui| {
-                let typed = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut form.episode)
-                            .hint_text(t.paste_optional)
-                            .desired_width(80.0),
+            egui::Grid::new("paste-fields")
+                .num_columns(2)
+                .spacing([12.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label(t.paste_name);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut form.title)
+                            .hint_text(&form.auto_title)
+                            .desired_width(330.0),
                     )
-                    .on_hover_text(t.paste_episode_help);
-                if typed.changed() {
-                    form.episode_auto = false;
-                }
-                let mut from_folder = settings.episodes_from_folder();
-                let picked = egui::ComboBox::from_id_salt("paste-count")
-                    .selected_text(if from_folder {
-                        t.paste_count_folder
-                    } else {
-                        t.paste_count_previous
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut from_folder, true, t.paste_count_folder)
-                            .changed()
-                            | ui.selectable_value(&mut from_folder, false, t.paste_count_previous)
-                                .changed()
-                    });
-                picked.response.on_hover_text(t.paste_count_help);
-                if picked.inner == Some(true) {
-                    actions.push(Action::PasteCount(from_folder));
-                }
-            });
-            ui.end_row();
-            if let Some(latest) = form.found.latest() {
-                ui.label("");
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let weak = |text: &str| RichText::new(text).color(p.weak).size(12.0);
-                    ui.label(weak(&(t.paste_found)(form.found.count(), &latest)));
-                    let missing = form.found.missing();
-                    if !missing.is_empty() {
-                        ui.label(weak(t.paste_missing));
-                        for n in missing {
-                            let label = n.to_string();
-                            if ui
-                                .link(RichText::new(&label).size(12.0))
-                                .on_hover_text(t.paste_missing_help)
-                                .clicked()
-                            {
-                                form.episode = label;
-                                form.episode_auto = false;
-                            }
+                    .on_hover_text(t.paste_name);
+                    ui.end_row();
+                    ui.label(t.paste_episode);
+                    ui.horizontal(|ui| {
+                        let typed = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut form.episode)
+                                    .hint_text(t.paste_optional)
+                                    .desired_width(80.0),
+                            )
+                            .on_hover_text(t.paste_episode_help);
+                        if typed.changed() {
+                            form.episode_auto = false;
                         }
+                        let mut from_folder = settings.episodes_from_folder();
+                        let picked = egui::ComboBox::from_id_salt("paste-count")
+                            .selected_text(if from_folder {
+                                t.paste_count_folder
+                            } else {
+                                t.paste_count_previous
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut from_folder, true, t.paste_count_folder)
+                                    .changed()
+                                    | ui.selectable_value(
+                                        &mut from_folder,
+                                        false,
+                                        t.paste_count_previous,
+                                    )
+                                    .changed()
+                            });
+                        picked.response.on_hover_text(t.paste_count_help);
+                        if picked.inner == Some(true) {
+                            actions.push(Action::PasteCount(from_folder));
+                        }
+                    });
+                    ui.end_row();
+                    if let Some(latest) = form.found.latest() {
+                        ui.label("");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let weak = |text: &str| RichText::new(text).color(p.weak).size(12.0);
+                            ui.label(weak(&(t.paste_found)(form.found.count(), &latest)));
+                            let missing = form.found.missing();
+                            if !missing.is_empty() {
+                                ui.label(weak(t.paste_missing));
+                                for n in missing {
+                                    let label = n.to_string();
+                                    if ui
+                                        .link(RichText::new(&label).size(12.0))
+                                        .on_hover_text(t.paste_missing_help)
+                                        .clicked()
+                                    {
+                                        form.episode = label;
+                                        form.episode_auto = false;
+                                    }
+                                }
+                            }
+                        });
+                        ui.end_row();
                     }
-                });
-                ui.end_row();
-            }
-            ui.label(t.paste_file_name);
-            let made = form.made_name();
-            if !form.own_name {
-                form.file_name.clone_from(&made);
-            }
-            ui.horizontal(|ui| {
-                let typed = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut form.file_name)
-                            .hint_text(&made)
-                            .desired_width(230.0),
-                    )
-                    .on_hover_text(t.paste_file_help);
-                if typed.changed() {
-                    form.own_name = true;
-                }
-                ui.label(RichText::new(format!(".{ext}")).color(p.weak));
-                ui.add_enabled_ui(form.own_name, |ui| {
-                    if widgets::button(ui, Kind::Secondary, Some(Icon::Retry), t.paste_file_default)
-                        .on_hover_text(t.paste_file_default_help)
-                        .clicked()
-                    {
-                        form.own_name = false;
+                    ui.label(t.paste_file_name);
+                    let made = form.made_name();
+                    if !form.own_name {
                         form.file_name.clone_from(&made);
                     }
-                });
-            });
-            ui.end_row();
-            // The notes go on a row of their own so the label stays level
-            // with the field, not centred on everything below it.
-            let episode_taken = !form.own_name && form.found.has(&form.episode);
-            let name_taken = form.name_taken(settings);
-            // The naming setting or the file system changed it: say how.
-            let saved = with_ext(relative(settings, &form.name()), ext);
-            let renamed = saved != Path::new(&format!("{}.{ext}", form.name()));
-            if form.own_name || episode_taken || name_taken || renamed {
-                ui.label("");
-                ui.vertical(|ui| {
-                    let note = |ui: &mut egui::Ui, text: &str, color| {
-                        ui.add(
-                            egui::Label::new(RichText::new(text).color(color).size(12.0)).wrap(),
-                        );
-                    };
-                    if form.own_name {
-                        note(ui, t.paste_file_own, p.weak);
-                    }
-                    if episode_taken {
-                        let episode = episode_label(&form.episode).unwrap_or_default();
-                        note(ui, &(t.paste_episode_taken)(&episode), p.danger);
-                    } else if name_taken {
-                        note(ui, t.paste_name_taken, p.danger);
-                    }
-                    if name_taken {
-                        let stem = relative(settings, &form.name());
-                        let stem = stem.file_name().unwrap_or_default().to_string_lossy();
-                        let beside = (t.paste_taken_keep)(&format!("{stem} (2).{ext}"));
-                        let replace = (t.paste_taken_replace)(&format!("{stem}.{ext}"));
-                        ui.radio_value(&mut form.replace, false, beside);
-                        ui.radio_value(&mut form.replace, true, replace);
-                    }
-                    if episode_taken
-                        && let Some(next) = form.found.next()
-                        && widgets::button(ui, Kind::Secondary, None, &(t.paste_taken_next)(&next))
+                    ui.horizontal(|ui| {
+                        let typed = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut form.file_name)
+                                    .hint_text(&made)
+                                    .desired_width(230.0),
+                            )
+                            .on_hover_text(t.paste_file_help);
+                        if typed.changed() {
+                            form.own_name = true;
+                        }
+                        ui.label(RichText::new(format!(".{ext}")).color(p.weak));
+                        ui.add_enabled_ui(form.own_name, |ui| {
+                            if widgets::button(
+                                ui,
+                                Kind::Secondary,
+                                Some(Icon::Retry),
+                                t.paste_file_default,
+                            )
+                            .on_hover_text(t.paste_file_default_help)
                             .clicked()
-                    {
-                        form.episode = next;
-                        form.episode_auto = true;
+                            {
+                                form.own_name = false;
+                                form.file_name.clone_from(&made);
+                            }
+                        });
+                    });
+                    ui.end_row();
+                    // The notes go on a row of their own so the label stays level
+                    // with the field, not centred on everything below it.
+                    let episode_taken = !form.own_name && form.found.has(&form.episode);
+                    let name_taken = form.name_taken(settings);
+                    // The naming setting or the file system changed it: say how.
+                    let saved = with_ext(relative(settings, &form.name()), ext);
+                    let renamed = saved != Path::new(&format!("{}.{ext}", form.name()));
+                    if form.own_name || episode_taken || name_taken || renamed {
+                        ui.label("");
+                        ui.vertical(|ui| {
+                            let note = |ui: &mut egui::Ui, text: &str, color| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(text).color(color).size(12.0))
+                                        .wrap(),
+                                );
+                            };
+                            if form.own_name {
+                                note(ui, t.paste_file_own, p.weak);
+                            }
+                            if episode_taken {
+                                let episode = episode_label(&form.episode).unwrap_or_default();
+                                note(ui, &(t.paste_episode_taken)(&episode), p.danger);
+                            } else if name_taken {
+                                note(ui, t.paste_name_taken, p.danger);
+                            }
+                            if name_taken {
+                                let stem = relative(settings, &form.name());
+                                let stem = stem.file_name().unwrap_or_default().to_string_lossy();
+                                let beside = (t.paste_taken_keep)(&format!("{stem} (2).{ext}"));
+                                let replace = (t.paste_taken_replace)(&format!("{stem}.{ext}"));
+                                ui.radio_value(&mut form.replace, false, beside);
+                                ui.radio_value(&mut form.replace, true, replace);
+                            }
+                            if episode_taken
+                                && let Some(next) = form.found.next()
+                                && widgets::button(
+                                    ui,
+                                    Kind::Secondary,
+                                    None,
+                                    &(t.paste_taken_next)(&next),
+                                )
+                                .clicked()
+                            {
+                                form.episode = next;
+                                form.episode_auto = true;
+                            }
+                            if renamed {
+                                note(
+                                    ui,
+                                    &(t.paste_saves_as)(&saved.display().to_string()),
+                                    p.weak,
+                                );
+                            }
+                        });
+                        ui.end_row();
                     }
-                    if renamed {
-                        note(
-                            ui,
-                            &(t.paste_saves_as)(&saved.display().to_string()),
-                            p.weak,
-                        );
+                    if let Some((found, chosen)) = &mut form.link {
+                        // The page it came from travels with it, as the extension
+                        // saw it: nothing to type.
+                        quality_row(t, &found.qualities, chosen, ui);
+                        return;
                     }
+                    ui.label(t.paste_referer);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut form.referer)
+                            .hint_text("https://")
+                            .desired_width(330.0),
+                    )
+                    .on_hover_text(t.paste_referer_help);
+                    ui.end_row();
+                    ui.label("");
+                    let note = match form.headers() {
+                        Some(_) => RichText::new(t.paste_referer_help).color(p.weak),
+                        None => RichText::new(t.paste_referer_bad).color(p.danger),
+                    };
+                    ui.label(note.size(12.0));
+                    ui.end_row();
                 });
-                ui.end_row();
-            }
-            if let Some((found, chosen)) = &mut form.link {
-                // The page it came from travels with it, as the extension
-                // saw it: nothing to type.
-                quality_row(t, &found.qualities, chosen, ui);
-                return;
-            }
-            ui.label(t.paste_referer);
-            ui.add(
-                egui::TextEdit::singleline(&mut form.referer)
-                    .hint_text("https://")
-                    .desired_width(330.0),
-            )
-            .on_hover_text(t.paste_referer_help);
-            ui.end_row();
-            ui.label("");
-            let note = match form.headers() {
-                Some(_) => RichText::new(t.paste_referer_help).color(p.weak),
-                None => RichText::new(t.paste_referer_bad).color(p.danger),
-            };
-            ui.label(note.size(12.0));
-            ui.end_row();
         });
     ui.add_space(8.0);
     let running = matches!(form.check, Check::Running);
@@ -830,6 +850,7 @@ pub(super) fn ui(
             actions.push(Action::Close);
         }
     });
+    middle.done(ui, fields.inner_rect.height());
 }
 
 #[cfg(test)]

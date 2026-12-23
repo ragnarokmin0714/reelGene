@@ -498,6 +498,46 @@ impl SettingsForm {
     }
 }
 
+/// Between a dialog's edge and what is in it.
+const MARGIN: f32 = 22.0;
+
+/// As wide as it looks best, or as the window allows (`show`).
+pub(super) fn fit_width(ui: &mut egui::Ui, best: f32) {
+    ui.set_width(best.min(ui.available_width()));
+}
+
+/// The room a dialog has for what is in it.
+fn room(ctx: &egui::Context) -> egui::Vec2 {
+    ctx.content_rect().size() - egui::Vec2::splat(2.0 * (MARGIN + 8.0))
+}
+
+/// The height of a dialog's one part that scrolls, so that the buttons under
+/// it stay in the window. What the rest takes (tabs in two rows, a warning)
+/// is known from the last frame.
+pub(super) struct Middle {
+    id: egui::Id,
+    taken: f32,
+    pub height: f32,
+}
+
+impl Middle {
+    pub(super) fn new(ui: &egui::Ui, name: &str, heights: std::ops::RangeInclusive<f32>) -> Middle {
+        let id = egui::Id::unique(("middle", name));
+        let taken = ui.data(|d| d.get_temp(id)).unwrap_or(170.0);
+        let height = (room(ui.ctx()).y - taken).clamp(*heights.start(), *heights.end());
+        Middle { id, taken, height }
+    }
+
+    /// Once the dialog is drawn; `used` is the height the part came to.
+    pub(super) fn done(self, ui: &egui::Ui, used: f32) {
+        let taken = ui.min_rect().height() - used;
+        if (taken - self.taken).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(self.id, taken));
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 pub(super) fn show(g: &mut Gui, ctx: &egui::Context, actions: &mut Vec<Action>) {
     let t = g.t;
     let tools = Tools {
@@ -521,9 +561,13 @@ pub(super) fn show(g: &mut Gui, ctx: &egui::Context, actions: &mut Vec<Action>) 
         _ => Vec::new(),
     };
     let Some(dialog) = &mut g.dialog else { return };
-    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(22));
+    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(MARGIN);
     let modal = egui::Modal::new(egui::Id::unique("dialog")).frame(frame);
-    let response = modal.show(ctx, |ui| match dialog {
+    // A window smaller than what it shows (a small screen, or its scaling at
+    // 150 %) scrolls there: a dialog is centred, so without this both its
+    // sides were cut off, the buttons at its foot with them.
+    let room = room(ctx);
+    let mut content = |ui: &mut egui::Ui| match dialog {
         Dialog::Pick(pick) => pick_ui(t, pick, ui, actions),
         Dialog::Settings(form) => settings_ui(t, form, &tools, ui, actions),
         Dialog::Paste(form) => {
@@ -535,7 +579,7 @@ pub(super) fn show(g: &mut Gui, ctx: &egui::Context, actions: &mut Vec<Action>) 
             label,
             delete_files,
         } => {
-            ui.set_width(340.0);
+            fit_width(ui, 340.0);
             ui.heading(t.remove_title);
             ui.label(label.as_str());
             ui.checkbox(delete_files, t.delete_files);
@@ -554,6 +598,14 @@ pub(super) fn show(g: &mut Gui, ctx: &egui::Context, actions: &mut Vec<Action>) 
                 }
             });
         }
+    };
+    let response = modal.show(ctx, |ui| {
+        // egui gives a new area 600 x 400 and the scroll area would keep to it.
+        ui.set_max_size(room);
+        egui::ScrollArea::both().show(ui, |ui| {
+            ui.set_max_width(room.x);
+            content(ui);
+        });
     });
     if response.should_close() {
         actions.push(Action::Close);
@@ -567,7 +619,7 @@ fn rename_ui(
     actions: &mut Vec<Action>,
 ) {
     let p = super::theme::palette(ui);
-    ui.set_width(420.0);
+    fit_width(ui, 420.0);
     ui.heading(t.rename_title);
     ui.label(RichText::new(t.rename_help).color(p.weak).size(12.0));
     ui.add_space(8.0);
@@ -612,7 +664,9 @@ fn rename_ui(
 }
 
 fn pick_ui(t: &super::text::Text, pick: &mut Pick, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-    ui.set_width(460.0);
+    fit_width(ui, 460.0);
+    let middle = Middle::new(ui, "pick", 80.0..=260.0);
+    let mut used = 0.0;
     ui.heading((t.pick_title)(pick.items()));
     egui::Grid::new("pick-fields")
         .num_columns(2)
@@ -674,8 +728,8 @@ fn pick_ui(t: &super::text::Text, pick: &mut Pick, ui: &mut egui::Ui, actions: &
         let width = ui.available_width();
         let columns = ((width / 150.0).floor() as usize).clamp(1, 6);
         let cell = width / columns as f32 - 8.0;
-        egui::ScrollArea::vertical()
-            .max_height(260.0)
+        let list = egui::ScrollArea::vertical()
+            .max_height(middle.height)
             .show(ui, |ui| {
                 egui::Grid::new("pick-episodes")
                     .num_columns(columns)
@@ -694,6 +748,7 @@ fn pick_ui(t: &super::text::Text, pick: &mut Pick, ui: &mut egui::Ui, actions: &
                         }
                     });
             });
+        used = list.inner_rect.height();
     }
     if let Some(preview) = pick.preview() {
         ui.add(egui::Label::new(RichText::new((t.saved_as)(&preview)).weak().small()).truncate());
@@ -718,6 +773,7 @@ fn pick_ui(t: &super::text::Text, pick: &mut Pick, ui: &mut egui::Ui, actions: &
             actions.push(Action::Close);
         }
     });
+    middle.done(ui, used);
 }
 
 /// The qualities on offer, each with its size; a series also shows the
@@ -778,7 +834,7 @@ pub(crate) struct Tools {
     pub browser: super::desktop::BrowserState,
 }
 
-const TABS: [Tab; 6] = [
+pub(super) const TABS: [Tab; 6] = [
     Tab::Downloads,
     Tab::Connections,
     Tab::Look,
@@ -806,7 +862,7 @@ fn settings_ui(
     actions: &mut Vec<Action>,
 ) {
     let p = super::theme::palette(ui);
-    ui.set_width(500.0);
+    fit_width(ui, 500.0);
     ui.horizontal(|ui| {
         ui.heading(t.settings);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -820,7 +876,7 @@ fn settings_ui(
     ui.add_space(8.0);
     // Pages rather than one long list: room for more settings later.
     let blocked = form.blocked_tabs(&tools.places);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for tab in TABS {
             let label = tab_label(t, tab);
             if blocked.contains(&tab) {
@@ -832,18 +888,13 @@ fn settings_ui(
         }
     });
     ui.separator();
-    // One width for every section's labels, so the fields line up.
-    let grid = |id: &str| {
-        egui::Grid::new(id)
-            .num_columns(2)
-            .min_col_width(170.0)
-            .spacing([12.0, 8.0])
-    };
+    let grid = settings_grid(ui);
     // Scroll, so a small window still reaches Save: the title and the
     // buttons stay put.
     // One height for every page, so the window does not jump between them.
-    let room = (ui.ctx().content_rect().height() - 230.0).clamp(160.0, 340.0);
-    egui::ScrollArea::vertical()
+    let middle = Middle::new(ui, "settings", 80.0..=340.0);
+    let room = middle.height;
+    let page = egui::ScrollArea::vertical()
         .max_height(room)
         .min_scrolled_height(room)
         .show(ui, |ui| {
@@ -1086,6 +1137,7 @@ fn settings_ui(
             }
         });
     });
+    middle.done(ui, page.inner_rect.height());
 }
 
 /// Under the MP4 switch: the ffmpeg in use, or how to get one.
@@ -1161,6 +1213,18 @@ fn ffmpeg_note(
     });
 }
 
+/// One width for every section's labels, so the fields line up; less of it
+/// in a narrow window, where the fields need it.
+fn settings_grid(ui: &egui::Ui) -> impl Fn(&str) -> egui::Grid + use<> {
+    let labels = (ui.available_width() - 350.0).clamp(90.0, 170.0);
+    move |id| {
+        egui::Grid::new(id)
+            .num_columns(2)
+            .min_col_width(labels)
+            .spacing([12.0, 8.0])
+    }
+}
+
 /// The tools folder, ffmpeg, and yt-dlp.
 fn tools_page(
     t: &super::text::Text,
@@ -1173,12 +1237,7 @@ fn tools_page(
     let note = |ui: &mut egui::Ui, text: &str, color| {
         ui.add(egui::Label::new(RichText::new(text).color(color).size(13.0)).wrap());
     };
-    let grid = |id: &str| {
-        egui::Grid::new(id)
-            .num_columns(2)
-            .min_col_width(170.0)
-            .spacing([12.0, 8.0])
-    };
+    let grid = settings_grid(ui);
     grid("settings-tools").show(ui, |ui| {
         let label = ui.label(t.tools_folder).id;
         ui.horizontal(|ui| {
@@ -1488,72 +1547,68 @@ fn yt_dlp_page(
         });
     });
     ui.add_space(12.0);
-    egui::Grid::new("settings-yt-dlp")
-        .num_columns(2)
-        .min_col_width(170.0)
-        .spacing([12.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("yt-dlp");
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.yt_dlp)
-                        .hint_text(t.yt_path_hint)
-                        .desired_width(240.0),
-                )
-                .on_hover_text(t.yt_path_hint);
-                if ui.button(t.browse).on_hover_text("yt-dlp").clicked() {
-                    actions.push(Action::Browse(Field::YtDlp));
-                }
-            });
-            ui.end_row();
-            let label = ui.label(t.yt_source).id;
-            ui.vertical(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.yt_source)
-                        .hint_text(t.yt_source_hint)
-                        .desired_width(310.0),
-                )
-                .labelled_by(label)
-                .on_hover_text(t.yt_source_help);
-                if !form.yt_source_ok() {
-                    let bad = RichText::new(t.yt_source_bad).size(12.0);
-                    ui.label(bad.color(ui.visuals().error_fg_color));
-                }
-            });
-            ui.end_row();
-            ui.label(t.yt_key);
-            let (text, color) = match &tools.yt_key {
-                Ok(fpr) => {
-                    let from = if form.s.yt_dlp_key.is_some() {
-                        t.yt_key_from_file
-                    } else {
-                        t.yt_key_builtin
-                    };
-                    // Five groups a line, as GnuPG splits it.
-                    (format!("{} ({from})", fpr.replacen("  ", "\n", 1)), p.weak)
-                }
-                Err(e) => (e.clone(), ui.visuals().error_fg_color),
-            };
+    settings_grid(ui)("settings-yt-dlp").show(ui, |ui| {
+        ui.label("yt-dlp");
+        ui.horizontal(|ui| {
             ui.add(
-                egui::Label::new(RichText::new(text).monospace().size(12.0).color(color))
-                    .selectable(true)
-                    .wrap(),
-            );
-            ui.end_row();
-            ui.label(t.yt_key_file);
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.yt_dlp_key)
-                        .hint_text(t.yt_key_hint)
-                        .desired_width(240.0),
-                )
-                .on_hover_text(t.yt_key_help);
-                if ui.button(t.browse).on_hover_text(t.yt_key_file).clicked() {
-                    actions.push(Action::Browse(Field::YtDlpKey));
-                }
-            });
-            ui.end_row();
+                egui::TextEdit::singleline(&mut form.yt_dlp)
+                    .hint_text(t.yt_path_hint)
+                    .desired_width(240.0),
+            )
+            .on_hover_text(t.yt_path_hint);
+            if ui.button(t.browse).on_hover_text("yt-dlp").clicked() {
+                actions.push(Action::Browse(Field::YtDlp));
+            }
         });
+        ui.end_row();
+        let label = ui.label(t.yt_source).id;
+        ui.vertical(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut form.yt_source)
+                    .hint_text(t.yt_source_hint)
+                    .desired_width(310.0),
+            )
+            .labelled_by(label)
+            .on_hover_text(t.yt_source_help);
+            if !form.yt_source_ok() {
+                let bad = RichText::new(t.yt_source_bad).size(12.0);
+                ui.label(bad.color(ui.visuals().error_fg_color));
+            }
+        });
+        ui.end_row();
+        ui.label(t.yt_key);
+        let (text, color) = match &tools.yt_key {
+            Ok(fpr) => {
+                let from = if form.s.yt_dlp_key.is_some() {
+                    t.yt_key_from_file
+                } else {
+                    t.yt_key_builtin
+                };
+                // Five groups a line, as GnuPG splits it.
+                (format!("{} ({from})", fpr.replacen("  ", "\n", 1)), p.weak)
+            }
+            Err(e) => (e.clone(), ui.visuals().error_fg_color),
+        };
+        ui.add(
+            egui::Label::new(RichText::new(text).monospace().size(12.0).color(color))
+                .selectable(true)
+                .wrap(),
+        );
+        ui.end_row();
+        ui.label(t.yt_key_file);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut form.yt_dlp_key)
+                    .hint_text(t.yt_key_hint)
+                    .desired_width(240.0),
+            )
+            .on_hover_text(t.yt_key_help);
+            if ui.button(t.browse).on_hover_text(t.yt_key_file).clicked() {
+                actions.push(Action::Browse(Field::YtDlpKey));
+            }
+        });
+        ui.end_row();
+    });
     ui.label(RichText::new(t.yt_key_help).color(p.weak).size(12.0));
     ui.add_space(8.0);
     ui.checkbox(&mut form.s.yt_dlp_unofficial, t.yt_unofficial)
