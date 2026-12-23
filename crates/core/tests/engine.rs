@@ -642,6 +642,33 @@ async fn pause_keeps_progress_and_resume_continues() {
 }
 
 #[tokio::test]
+async fn a_pause_survives_stopping_and_quitting_right_after_it() {
+    for quit in [false, true] {
+        let cdn = FakeCdn::start().await;
+        put_episode(&cdn, SEGMENTS, 0);
+        cdn.fail("/seg003.ts", [Fault::Stall(Duration::from_secs(60))]);
+        let mut h = harness(&format!("pause-then-{quit}")).await;
+        let url = cdn.url("/index.m3u8");
+        let ep = h.add(&url, &url).await;
+        reached(&cdn, "/seg003.ts").await;
+        // Before the worker has had time to stop.
+        h.engine.send(Command::Pause(Target::Episode(ep)));
+        if quit {
+            h.engine.shutdown().await;
+            h.engine = Engine::start(config(&h.dir)).await.unwrap();
+        } else {
+            h.engine.send(Command::Stop);
+            h.status("the worker to stop", ep, |s| {
+                matches!(s, Status::Paused | Status::Queued)
+            })
+            .await;
+        }
+        let jobs = h.engine.snapshot().await.unwrap();
+        assert_eq!(jobs[0].episodes[0].status, Status::Paused, "quit: {quit}");
+    }
+}
+
+#[tokio::test]
 async fn closing_the_program_mid_download_resumes_on_the_next_start() {
     let cdn = FakeCdn::start().await;
     put_episode(&cdn, SEGMENTS, 0);

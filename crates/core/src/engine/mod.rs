@@ -1242,10 +1242,16 @@ async fn rename_to_free(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// Cancel a running worker and decide what happens when it has stopped. A
-/// pending removal is never downgraded to a pause or a requeue.
+/// pending removal is never downgraded to a pause or a requeue, nor a pause
+/// to a requeue: one paused just before Stop or Quit was queued again.
 fn stop(slot: &mut Slot, next: Then) {
     if let Run::Running { cancel, then } = &mut slot.run {
-        if !matches!(then, Then::Remove { .. }) {
+        let kept = match then {
+            Then::Remove { .. } => true,
+            Then::Pause => next == Then::Requeue,
+            Then::Finish | Then::Requeue => false,
+        };
+        if !kept {
             *then = next;
         }
         cancel.cancel();
