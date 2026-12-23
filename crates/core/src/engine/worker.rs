@@ -29,9 +29,9 @@ use url::Url;
 /// crosses filesystems.
 const PARTS_DIR: &str = ".reelgene";
 
-/// How many times one attempt re-resolves after a signed URL expires. Files
-/// that got further since start the count again: a film of hours outlives
-/// more links than this on a slow line.
+/// How many times one attempt re-resolves after a signed URL expires. A file
+/// that got further before its own link expired starts the count again: a
+/// film of hours outlives more links than this on a slow line.
 const MAX_REFRESH: u32 = 3;
 
 /// Room left free beyond an episode's estimated size: the queue database, the
@@ -82,7 +82,7 @@ pub(super) async fn run(
         kind: stored.kind,
         validator: stored.validator,
         audio_validator: stored.audio_validator,
-        furthest: 0,
+        furthest: [0; 2],
         refreshed: 0,
     };
     loop {
@@ -142,8 +142,9 @@ struct Worker<'a> {
     kind: Option<MediaKind>,
     validator: Option<String>,
     audio_validator: Option<String>,
-    /// The most bytes its files have had on disk in this attempt.
-    furthest: u64,
+    /// The most bytes each file, by its `Track`, has had on disk in this
+    /// attempt.
+    furthest: [u64; 2],
     refreshed: u32,
 }
 
@@ -765,8 +766,11 @@ impl Worker<'_> {
         let mut at = Vec::new();
         let mut stored = Vec::new();
         for part in parts {
+            let bytes = file_len(&part.path).await.unwrap_or(0);
+            let furthest = &mut self.furthest[part.track as usize];
+            *furthest = bytes.max(*furthest);
             at.push(Transfer {
-                bytes: file_len(&part.path).await.unwrap_or(0),
+                bytes,
                 ..Transfer::default()
             });
             stored.push(self.validator(part.track).clone());
@@ -777,7 +781,6 @@ impl Worker<'_> {
             sized: false,
             full: None,
         };
-        self.furthest = self.furthest.max(files.bytes());
         let files = Mutex::new(files);
         // One that fails stops the other: it could not be used alone.
         let stop = self.cancel.child_token();
@@ -818,15 +821,23 @@ impl Worker<'_> {
             });
         let results = futures::future::join_all(runs).await;
 
+        let files = files.into_inner().unwrap_or_else(|e| e.into_inner());
         let mut error = None;
-        for (part, (validator, result)) in parts.iter().zip(results) {
+        // Whether those that failed by themselves had got further. One that
+        // was only stopped does not count: it moves a little on every try,
+        // and would keep a link that never works being asked for.
+        let mut further = true;
+        for ((part, at), (validator, result)) in parts.iter().zip(&files.at).zip(results) {
             *self.validator(part.track) = validator;
+            let Err(e) = result else { continue };
+            if !matches!(e, Error::Cancelled) {
+                further &= at.bytes > self.furthest[part.track as usize];
+            }
             // One stopped by the other's failure says less than that one.
-            if let (Err(e), None | Some(Error::Cancelled)) = (result, &error) {
+            if let None | Some(Error::Cancelled) = error {
                 error = Some(e);
             }
         }
-        let files = files.into_inner().unwrap_or_else(|e| e.into_inner());
         if let Some(e) = files.full {
             return Err(e);
         }
@@ -844,8 +855,7 @@ impl Worker<'_> {
         match error {
             Some(e @ Error::NotMedia(_)) => return Err(e),
             Some(e) => {
-                if files.bytes() > self.furthest {
-                    self.furthest = files.bytes();
+                if further {
                     self.refreshed = 0;
                 }
                 return Err(e);

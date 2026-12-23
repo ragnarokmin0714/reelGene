@@ -1272,15 +1272,31 @@ async fn links_that_keep_expiring_are_renewed_while_the_files_get_further() {
     let ep = add_clip(&h, &cdn, Quality::Best).await;
     let output = h.done(ep).await;
     assert_eq!(std::fs::read(&output).unwrap().len(), PICTURE);
+}
 
-    // One that never works still ends, whatever the other one does.
-    cdn.fail("/1080.mp4", (0..20).map(|_| refused()));
-    let before = cdn.hits("/1080.mp4").len();
-    let ep = add_clip(&h, &cdn, Quality::Best).await;
-    let error = h.failed(ep).await;
-    assert!(error.contains("403"), "{error}");
-    let tries = cdn.hits("/1080.mp4").len() - before;
-    assert!((4..=5).contains(&tries), "{tries} tries");
+#[tokio::test]
+async fn a_link_that_never_works_ends_while_the_other_file_gets_further() {
+    for (dead, moving) in [("/1080.mp4", "/sound.m4a"), ("/sound.m4a", "/1080.mp4")] {
+        let cdn = FakeCdn::start().await;
+        let site = Site::default();
+        let mut apart = put_apart(&cdn);
+        for p in apart.pictures.iter_mut().chain([&mut apart.sound]) {
+            p.chunk = Some(4_000);
+        }
+        site.answer(only(apart));
+        // Every try, one file gets a chunk before the other is refused.
+        let refused = || Fault::Late(Duration::from_millis(200), 403);
+        cdn.fail(dead, (0..12).map(|_| refused()));
+        let stall = || Fault::Stall(Duration::from_secs(60));
+        let chunk = || Fault::Cut(usize::MAX);
+        cdn.fail(moving, (0..12).flat_map(|_| [chunk(), stall()]));
+        let mut h = harness_with("apart-dead", site.registered()).await;
+        let ep = add_clip(&h, &cdn, Quality::Best).await;
+        let error = h.failed(ep).await;
+        assert!(error.contains("403"), "{error}");
+        assert_eq!(cdn.hits(dead).len(), 4, "tries of {dead}");
+        assert!(cdn.hits(moving).len() > 4, "{moving} did move");
+    }
 }
 
 #[tokio::test]

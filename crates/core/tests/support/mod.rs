@@ -24,6 +24,8 @@ pub enum Fault {
     Cut(usize),
     /// Wait this long before answering.
     Stall(Duration),
+    /// Wait this long, then answer with this status.
+    Late(Duration, u16),
 }
 
 #[derive(Debug, Clone)]
@@ -228,6 +230,10 @@ async fn handle(mut stream: TcpStream, state: Arc<Mutex<State>>) {
             return respond(&mut stream, code, &extra, b"", None).await;
         }
         Some(Fault::Stall(d)) => tokio::time::sleep(d).await,
+        Some(Fault::Late(d, code)) => {
+            tokio::time::sleep(d).await;
+            return respond(&mut stream, code, &[], b"", None).await;
+        }
         Some(Fault::Cut(n)) => cut = Some(n),
         None => {}
     }
