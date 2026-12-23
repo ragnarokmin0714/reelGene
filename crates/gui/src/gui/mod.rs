@@ -14,6 +14,7 @@ mod tests;
 pub mod text;
 mod theme;
 mod view;
+mod why;
 mod widgets;
 
 use crate::tray::{Tray, TrayCmd};
@@ -25,6 +26,7 @@ use reelgene_app::handoff::{self, Reply, Request};
 use reelgene_app::settings::Settings;
 use reelgene_core::detect::{self, Link};
 use reelgene_core::engine::{Command, Discovery, EpisodeId, Event, QualityOption, Target};
+use reelgene_core::failure::{Failure, FailureKind};
 use reelgene_core::net;
 use reelgene_core::store::NewJob;
 use std::collections::VecDeque;
@@ -53,7 +55,7 @@ pub(crate) enum Msg {
     /// A series, for the episode picker; or why a link could not be read.
     Discovered {
         url: Url,
-        result: Result<Box<(Discovery, Vec<QualityOption>)>, String>,
+        result: Result<Box<(Discovery, Vec<QualityOption>)>, Failure>,
     },
     /// A video the extension sent, read, for the window to name.
     ToName(Box<paste::ToName>),
@@ -61,14 +63,14 @@ pub(crate) enum Msg {
     /// or why not.
     Added {
         url: Url,
-        result: Result<(String, reelgene_core::store::QualityNote), String>,
+        result: Result<(String, reelgene_core::store::QualityNote), Failure>,
     },
     Links(Vec<Link>),
     /// A web page whose video could not be found from here; the browser
     /// may find it (not said for DRM, which no route gets past).
     NoVideo {
         url: Url,
-        error: String,
+        error: Failure,
     },
     /// What the extension found on a page opened for it, measured.
     Offered {
@@ -84,22 +86,22 @@ pub(crate) enum Msg {
         Result<reelgene_core::resolver::pasted::Checked, reelgene_core::resolver::pasted::Failed>,
     ),
     /// A finished file renamed: where it is now, or why not.
-    Renamed(EpisodeId, Result<PathBuf, String>),
+    Renamed(EpisodeId, Result<PathBuf, Failure>),
     /// A path chosen in the system's file dialog.
     Picked(dialogs::Field, PathBuf),
     /// ffmpeg looked for again: its version, or why none is used (empty:
     /// none found).
-    Ffmpeg(Result<String, String>),
+    Ffmpeg(Result<String, Failure>),
     /// ffmpeg fetched: its version, or why not.
-    FfmpegFetched(Result<String, String>),
+    FfmpegFetched(Result<String, Failure>),
     /// yt-dlp fetched or checked: its release date, or why not.
-    YtDlp(desktop::YtTask, Result<String, String>),
+    YtDlp(desktop::YtTask, Result<String, Failure>),
     /// Cookies imported (`true`) or removed, or why not.
-    Cookies(Result<bool, String>),
+    Cookies(Result<bool, Failure>),
     /// The browser extension set up (for these browsers) or removed, or why not.
-    Browser(Result<Option<Vec<&'static str>>, String>),
+    Browser(Result<Option<Vec<&'static str>>, Failure>),
     /// ffmpeg and yt-dlp moved to a new tools folder (its path), or why not.
-    ToolsMoved(Result<String, String>),
+    ToolsMoved(Result<String, Failure>),
 }
 
 pub(crate) struct Grabbed {
@@ -126,7 +128,7 @@ pub(crate) struct FromBrowser {
 /// where the extension sees what its player loads.
 pub(crate) struct PageWait {
     pub url: Url,
-    pub error: String,
+    pub error: Failure,
     /// Opened, and waited for (`awaiting.rs`).
     pub opened: bool,
 }
@@ -297,7 +299,7 @@ impl Gui {
         };
         gui.apply_motion();
         for w in stash.warnings {
-            gui.toast_for(w, true, LONG_TOAST_SECS);
+            gui.toast_failure(&w);
         }
         gui.next_pick();
         gui
@@ -402,7 +404,10 @@ impl Gui {
                         self.waiting
                             .push_back(desktop::Waiting::Pick(Box::new((url, d, qualities))));
                     }
-                    Err(e) => self.toast(format!("{}: {e}", net::redact(&url)), true),
+                    Err(e) => {
+                        let detail = format!("{}: {e}", net::redact(&url));
+                        self.toast_failure(&Failure::new(e.kind, detail));
+                    }
                 }
             }
             Msg::ToName(link) => {
@@ -419,7 +424,7 @@ impl Gui {
                         };
                         self.toast(text, false);
                     }
-                    Err(e) => self.toast(e, true),
+                    Err(e) => self.toast_failure(&e),
                 }
             }
             Msg::NoVideo { url, error } => {
@@ -451,14 +456,14 @@ impl Gui {
             }
             Msg::Ffmpeg(found) | Msg::FfmpegFetched(found) => match found {
                 Ok(v) => self.toast((self.t.ffmpeg_ready)(&v), false),
-                Err(why) if why.is_empty() => {
+                Err(why) if why.detail.is_empty() => {
                     let dir = self.tools_dir();
                     self.toast(
                         (self.t.ffmpeg_still_missing)(&dir.display().to_string()),
                         true,
                     );
                 }
-                Err(why) => self.toast(why, true),
+                Err(why) => self.toast_failure(&why),
             },
             Msg::YtDlp(task, result) => match result {
                 Ok(date) => {
@@ -468,11 +473,11 @@ impl Gui {
                     };
                     self.toast(done(&date), false);
                 }
-                Err(e) => self.toast(e, true),
+                Err(e) => self.toast_failure(&e),
             },
             Msg::ToolsMoved(result) => match result {
                 Ok(to) => self.toast((self.t.tools_moved)(&to), false),
-                Err(e) => self.toast(e, true),
+                Err(e) => self.toast_failure(&e),
             },
             Msg::Cookies(result) => match result {
                 Ok(imported) => {
@@ -484,7 +489,7 @@ impl Gui {
                     };
                     self.toast(done.to_owned(), false);
                 }
-                Err(e) => self.toast(e, true),
+                Err(e) => self.toast_failure(&e),
             },
             Msg::BrowserOthers(others) => {
                 for (name, path) in others {
@@ -501,7 +506,7 @@ impl Gui {
             Msg::Browser(result) => match result {
                 Ok(Some(names)) => self.toast((self.t.browser_done)(&names), false),
                 Ok(None) => self.toast(self.t.browser_removed.to_owned(), false),
-                Err(e) => self.toast(e, true),
+                Err(e) => self.toast_failure(&e),
             },
             Msg::Picked(dialogs::Field::Cookies, path) => self.desktop.cookies(Some(&path)),
             Msg::Picked(dialogs::Field::FfmpegFile, path) => self.desktop.fetch_ffmpeg(Some(path)),
@@ -519,7 +524,7 @@ impl Gui {
                             form.set_text(self.t, text);
                             self.check_when_ready();
                         }
-                        Err(e) => self.toast(format!("{}: {e}", path.display()), true),
+                        Err(e) => self.toast_failure(&e),
                     }
                 }
             }
@@ -539,7 +544,7 @@ impl Gui {
                             form.busy = false;
                             form.error = Some(e);
                         }
-                        _ => self.toast(e, true),
+                        _ => self.toast_failure(&e),
                     },
                 }
             }
@@ -628,7 +633,7 @@ impl Gui {
                             page.opened = true;
                             (self.open_url)(marked.as_str());
                         }
-                        Err(e) => self.toast(e, true),
+                        Err(e) => self.toast_failure(&e.into()),
                     }
                 }
             }
@@ -997,6 +1002,11 @@ impl Gui {
         self.toast_for(text, error, TOAST_SECS);
     }
 
+    /// What went wrong and what to do: longer to read than "done".
+    pub(crate) fn toast_failure(&mut self, failure: &Failure) {
+        self.toast_for(self.t.failure_full(failure), true, LONG_TOAST_SECS);
+    }
+
     pub(crate) fn toast_for(&mut self, text: String, error: bool, secs: f64) {
         let now = self.ctx.input(|i| i.time);
         self.toasts.push(Toast {
@@ -1009,16 +1019,19 @@ impl Gui {
 }
 
 /// A saved playlist, no bigger than one can be.
-fn read_playlist_file(path: &Path) -> Result<String, String> {
+fn read_playlist_file(path: &Path) -> Result<String, Failure> {
     use reelgene_core::resolver::pasted::MAX_BYTES;
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    let failed = |e: std::io::Error| Failure::file(path, &e);
+    let size = std::fs::metadata(path).map_err(failed)?.len();
     if size > MAX_BYTES as u64 {
-        return Err(format!(
-            "over {} MB, more than any playlist",
+        let detail = format!(
+            "{}: over {} MB, more than any playlist",
+            path.display(),
             MAX_BYTES >> 20
-        ));
+        );
+        return Err(Failure::new(FailureKind::Playlist, detail));
     }
-    std::fs::read_to_string(path).map_err(|e| e.to_string())
+    std::fs::read_to_string(path).map_err(failed)
 }
 
 /// The next window carries on with whatever this one had not finished.
@@ -1077,11 +1090,11 @@ pub fn run(rt: tokio::runtime::Runtime) -> ExitCode {
     let app = match rt.block_on(App::open()) {
         Ok(app) => app,
         Err(OpenError::Running(data_dir)) => return bring_forward(&rt, &data_dir),
-        Err(e) => return error_window(&e.to_string()),
+        Err(OpenError::Other(e)) => return error_window(&e, None),
     };
     let (engine, damaged) = match rt.block_on(app.engine(app.settings.autostart)) {
         Ok(started) => started,
-        Err(e) => return error_window(&e),
+        Err(e) => return error_window(&e, app.settings.language.as_deref()),
     };
     let desktop = Desktop::start(
         rt.handle().clone(),
@@ -1151,15 +1164,20 @@ pub fn run(rt: tokio::runtime::Runtime) -> ExitCode {
 /// Started again while running: bring the running window forward instead.
 fn bring_forward(rt: &tokio::runtime::Runtime, data_dir: &Path) -> ExitCode {
     let running = OpenError::Running(data_dir.to_owned()).to_string();
+    let failed = |why: &str| {
+        let detail = match why {
+            "" => running.clone(),
+            _ => format!("{running}\n({why})"),
+        };
+        error_window(&Failure::new(FailureKind::Running, detail), None)
+    };
     let Some(endpoint) = handoff::endpoint(data_dir) else {
-        return error_window(&running);
+        return failed("");
     };
     match rt.block_on(handoff::send(&endpoint, &Request::Show)) {
         Ok(Reply { ok: true, .. }) => ExitCode::SUCCESS,
-        Ok(Reply { error, .. }) => {
-            error_window(&format!("{running}\n({})", error.unwrap_or_default()))
-        }
-        Err(e) => error_window(&format!("{running}\n({e})")),
+        Ok(Reply { error, .. }) => failed(&error.unwrap_or_default()),
+        Err(e) => failed(&e),
     }
 }
 
@@ -1185,10 +1203,10 @@ fn native_options(size: [f32; 2], remember: Option<PathBuf>) -> eframe::NativeOp
 
 /// When the window cannot open properly (already running, unreadable data
 /// folder), say why in a small window: a GUI program has no console to print to.
-fn error_window(message: &str) -> ExitCode {
-    eprintln!("error: {message}");
-    let t = text::pick(None);
-    let message = message.to_owned();
+fn error_window(failure: &Failure, language: Option<&str>) -> ExitCode {
+    eprintln!("error: {failure}");
+    let t = text::pick(language);
+    let message = t.failure_full(failure);
     let _ = eframe::run_native(
         "reelgene",
         native_options([420.0, 160.0], None),

@@ -20,6 +20,7 @@
 //! Cookies never go anywhere else: not into the queue.
 
 use crate::error::{Error, Result};
+use crate::failure::FailureKind;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -75,11 +76,16 @@ pub struct Summary {
 /// too, other `#` lines comments. Refused when nothing in it is a cookie, or
 /// every cookie in it has expired.
 pub fn check(text: &[u8], now: u64) -> Result<Summary> {
-    let text = std::str::from_utf8(text)
-        .map_err(|_| Error::Invalid("this is not a cookies.txt: it is not text".into()))?;
+    let text = std::str::from_utf8(text).map_err(|_| {
+        Error::Explained(
+            FailureKind::CookieFile,
+            "this is not a cookies.txt: it is not text".into(),
+        )
+    })?;
     let start = text.trim_start();
     if start.starts_with('[') || start.starts_with('{') {
-        return Err(Error::Invalid(
+        return Err(Error::Explained(
+            FailureKind::CookieFile,
             "this is a JSON export: export the cookies in the Netscape cookies.txt format".into(),
         ));
     }
@@ -110,12 +116,14 @@ pub fn check(text: &[u8], now: u64) -> Result<Summary> {
         sites.push(domain.trim_start_matches('.').to_ascii_lowercase());
     }
     if cookies == 0 {
-        return Err(Error::Invalid(
+        return Err(Error::Explained(
+            FailureKind::CookieFile,
             "no cookies in this file: export them in the Netscape cookies.txt format".into(),
         ));
     }
     if !lasting {
-        return Err(Error::Invalid(
+        return Err(Error::Explained(
+            FailureKind::CookieFile,
             "every cookie in this file has expired: sign in again and export them anew".into(),
         ));
     }
@@ -175,11 +183,14 @@ impl CookieJar {
         let io = |e| Error::io(file, e);
         let size = std::fs::metadata(file).map_err(io)?.len();
         if size > MAX_SIZE {
-            return Err(Error::TooLarge(format!(
-                "{} ({} KB) for a cookies.txt",
-                file.display(),
-                size >> 10
-            )));
+            return Err(Error::Explained(
+                FailureKind::CookieFile,
+                format!(
+                    "too large: {} ({} KB) for a cookies.txt",
+                    file.display(),
+                    size >> 10
+                ),
+            ));
         }
         let text = std::fs::read(file).map_err(io)?;
         let summary = check(&text, now)?;
@@ -289,11 +300,12 @@ impl CookieJar {
 
     /// `MAGIC seal imported\n` and the sealed text.
     fn store(&self, text: &[u8], imported: u64) -> Result<()> {
-        let sealed = self
-            .0
-            .seal
-            .seal(text)
-            .map_err(|e| Error::Invalid(format!("cannot seal the cookies: {e}")))?;
+        let sealed = self.0.seal.seal(text).map_err(|e| {
+            Error::Explained(
+                FailureKind::CookieJar,
+                format!("cannot seal the cookies: {e}"),
+            )
+        })?;
         let mut data = format!("{MAGIC} {} {imported}\n", self.0.seal.name()).into_bytes();
         data.extend_from_slice(&sealed);
         if let Some(dir) = self.0.path.parent() {
@@ -308,10 +320,10 @@ impl CookieJar {
         let path = &self.0.path;
         let data = std::fs::read(path).map_err(|e| Error::io(path, e))?;
         let damaged = || {
-            Error::Invalid(format!(
-                "{} is damaged: import the cookies again",
-                path.display()
-            ))
+            Error::Explained(
+                FailureKind::CookieJar,
+                format!("{} is damaged: import the cookies again", path.display()),
+            )
         };
         let end = data.iter().position(|&b| b == b'\n').ok_or_else(damaged)?;
         let head = std::str::from_utf8(&data[..end]).map_err(|_| damaged())?;
@@ -324,15 +336,19 @@ impl CookieJar {
             return Err(damaged());
         };
         if seal != self.0.seal.name() {
-            return Err(Error::Invalid(format!(
-                "the cookies were sealed another way ({seal}): import them again"
-            )));
+            return Err(Error::Explained(
+                FailureKind::CookieJar,
+                format!("the cookies were sealed another way ({seal}): import them again"),
+            ));
         }
         let text = self.0.seal.open(&data[end + 1..]).map_err(|e| {
-            Error::Invalid(format!(
-                "the cookies cannot be unsealed ({e}): imported under another account or on \
+            Error::Explained(
+                FailureKind::CookieJar,
+                format!(
+                    "the cookies cannot be unsealed ({e}): imported under another account or on \
                  another computer? Import them again"
-            ))
+                ),
+            )
         })?;
         Ok((text, imported))
     }
@@ -550,7 +566,7 @@ mod tests {
         let file = dir.join("big.txt");
         std::fs::write(&file, vec![b'#'; MAX_SIZE as usize + 1]).unwrap();
         let jar = CookieJar::new(dir.join("cookies.sealed"), Box::new(Plain));
-        assert!(matches!(jar.import(&file, NOW), Err(Error::TooLarge(_))));
+        assert!(matches!(jar.import(&file, NOW), Err(e) if e.kind() == FailureKind::CookieFile));
         assert!(!jar.has());
         std::fs::remove_dir_all(&dir).ok();
     }

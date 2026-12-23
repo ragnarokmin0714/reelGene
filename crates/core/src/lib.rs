@@ -9,6 +9,7 @@ pub mod crypto;
 pub mod detect;
 pub mod engine;
 pub mod error;
+pub mod failure;
 pub mod hls;
 pub mod http;
 pub mod mux;

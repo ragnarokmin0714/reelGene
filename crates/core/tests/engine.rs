@@ -12,6 +12,7 @@ use reelgene_core::crypto::iv_from_sequence;
 use reelgene_core::engine::{
     Command, Engine, EngineConfig, EpisodeId, Event, Notice, Status, Target,
 };
+use reelgene_core::failure::FailureKind;
 use reelgene_core::hls::Quality;
 use reelgene_core::http::HttpConfig;
 use reelgene_core::paths::DEFAULT_TEMPLATE;
@@ -246,7 +247,7 @@ impl Harness {
             })
             .await
         {
-            Status::Failed { error } => error,
+            Status::Failed { error } => error.detail,
             other => panic!("expected the episode to fail, got {other:?}"),
         }
     }
@@ -552,6 +553,13 @@ async fn resume_refetches_only_the_missing_segment() {
 
     let error = h.failed(ep).await;
     assert!(error.contains("404"), "{error}");
+    let jobs = h.engine.snapshot().await.unwrap();
+    assert!(
+        matches!(&jobs[0].episodes[0].status, Status::Failed { error }
+            if error.kind == FailureKind::NotFound),
+        "{:?}",
+        jobs[0].episodes[0].status
+    );
     assert!(
         !h.out().join("Test Drama").exists(),
         "nothing is assembled from a partial set"
@@ -875,7 +883,7 @@ async fn a_transient_failure_waits_and_retries_by_itself() {
         .status("the wait", ep, |s| matches!(s, Status::Waiting { .. }))
         .await;
     assert!(
-        matches!(waiting, Status::Waiting { ref error, .. } if error.contains("503")),
+        matches!(waiting, Status::Waiting { ref error, .. } if error.detail.contains("503")),
         "{waiting:?}"
     );
     let output = h.done(ep).await;

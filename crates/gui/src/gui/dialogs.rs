@@ -6,6 +6,7 @@ use eframe::egui::{self, RichText};
 use reelgene_app::app::ToolsDirProblem;
 use reelgene_app::settings::Settings;
 use reelgene_core::engine::{Command, Discovery, EpisodeId, QualityOption};
+use reelgene_core::failure::{Failure, FailureKind};
 use reelgene_core::hls::Quality;
 use reelgene_core::paths::{self, NameVars};
 use reelgene_core::resolver::Items;
@@ -302,7 +303,7 @@ pub(crate) struct Rename {
     ext: String,
     old: String,
     /// Why the last try was refused (the name taken, the file gone).
-    pub(crate) error: Option<String>,
+    pub(crate) error: Option<Failure>,
     /// Sent, waiting for the engine's answer.
     pub(crate) busy: bool,
 }
@@ -640,7 +641,8 @@ fn rename_ui(
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             widgets::icon(ui, widgets::Icon::Warning, 16.0, p.danger);
-            ui.add(egui::Label::new(RichText::new(error).color(p.danger)).wrap());
+            ui.add(egui::Label::new(RichText::new(t.failure(error)).color(p.danger)).wrap())
+                .on_hover_text(&error.detail);
         });
     }
     ui.add_space(12.0);
@@ -1293,7 +1295,7 @@ fn tools_page(
             p.success,
         ),
         (None, ff) => match &ff.warning {
-            Some(why) => (why.clone(), ui.visuals().error_fg_color),
+            Some(why) => (t.failure_full(why), ui.visuals().error_fg_color),
             None => (t.ff_missing.to_owned(), p.warning),
         },
     };
@@ -1305,7 +1307,7 @@ fn tools_page(
     });
     // In use, but worth updating (too old): said beside what is in use.
     if let (Some(_), Some(why), false) = (&tools.ffmpeg, &tools.ff.warning, tools.ff.fetching) {
-        note(ui, why, p.warning);
+        note(ui, &t.failure_full(why), p.warning);
     }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -1396,7 +1398,7 @@ fn browser_page(
             false
         }
         Some(Err(e)) => {
-            note(ui, e, ui.visuals().error_fg_color);
+            note(ui, &t.failure_full(e), ui.visuals().error_fg_color);
             false
         }
         Some(Ok(status)) => {
@@ -1514,7 +1516,7 @@ fn yt_dlp_page(
         note(ui, &status, color);
     });
     if let Some(e) = &yt.error {
-        note(ui, e, ui.visuals().error_fg_color);
+        note(ui, &t.failure_full(e), ui.visuals().error_fg_color);
     }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -1587,7 +1589,10 @@ fn yt_dlp_page(
                 // Five groups a line, as GnuPG splits it.
                 (format!("{} ({from})", fpr.replacen("  ", "\n", 1)), p.weak)
             }
-            Err(e) => (e.clone(), ui.visuals().error_fg_color),
+            Err(e) => (
+                t.failure_full(&Failure::new(FailureKind::SettingsYtDlp, e.as_str())),
+                ui.visuals().error_fg_color,
+            ),
         };
         ui.add(
             egui::Label::new(RichText::new(text).monospace().size(12.0).color(color))
@@ -1654,7 +1659,7 @@ fn cookies_page(
             true
         }
         Some(Some(Err(e))) => {
-            note(ui, e, ui.visuals().error_fg_color);
+            note(ui, &t.failure_full(e), ui.visuals().error_fg_color);
             true
         }
     };

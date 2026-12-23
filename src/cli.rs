@@ -983,7 +983,7 @@ async fn ffmpeg(accept: bool, from: Option<PathBuf>) -> Result<ExitCode, String>
             println!("ffmpeg {} in use: {}", ff.version(), ff.path().display());
             Ok(ExitCode::SUCCESS)
         }
-        (None, Some(why)) => Err(why),
+        (None, Some(why)) => Err(why.into()),
         (None, None) => Err("no ffmpeg found".into()),
     }
 }

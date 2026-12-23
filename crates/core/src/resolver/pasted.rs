@@ -13,6 +13,7 @@ use super::{Ctx, Discovered, EpisodeRef, ItemKind, MediaKind, Resolved, Resolver
 use crate::crypto;
 use crate::engine::Discovery;
 use crate::error::{Error, Result};
+use crate::failure::FailureKind;
 use crate::hls::{self, Playlist, Quality};
 use crate::http::Http;
 use crate::{mux, net};
@@ -114,11 +115,15 @@ pub fn read(text: &str) -> Result<Read> {
         .iter()
         .find(|u| !matches!(u.scheme(), "http" | "https") || u.host_str().is_none())
     {
-        return Err(Error::Unsupported(format!(
-            "the playlist names {:?} relative to where it was fetched from, which a pasted copy \
-             no longer knows: add the playlist's own link, or send it from the browser extension",
-            bad.path().trim_start_matches('/')
-        )));
+        return Err(Error::Explained(
+            FailureKind::PastedRelative,
+            format!(
+                "the playlist names {:?} relative to where it was fetched from, which a pasted \
+                 copy no longer knows: add the playlist's own link, or send it from the browser \
+                 extension",
+                bad.path().trim_start_matches('/')
+            ),
+        ));
     }
     let first = links
         .first()
@@ -237,10 +242,14 @@ pub async fn check(
         true => Ok(()),
         false => Err(Failed {
             stage,
-            error: Error::Unsupported(format!(
-                "{} is on the local network, which a playlist from the internet may not lead to",
-                net::redact(url)
-            )),
+            error: Error::Explained(
+                FailureKind::LocalNetwork,
+                format!(
+                    "{} is on the local network, which a playlist from the internet may not lead \
+                     to",
+                    net::redact(url)
+                ),
+            ),
         }),
     };
     let (media, height) = match &read.playlist {

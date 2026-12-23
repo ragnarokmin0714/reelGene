@@ -22,6 +22,7 @@ use reelgene_app::settings::Settings;
 use reelgene_core::cookies::{self, Summary};
 use reelgene_core::detect::{self, Link, LinkKind};
 use reelgene_core::engine::{Discovery, Engine, EpisodeId, Event, QualityOption, Status};
+use reelgene_core::failure::{Failure, FailureKind};
 use reelgene_core::store::NewJob;
 use reelgene_core::tools::{self, YtDlpTool};
 use std::collections::{HashSet, VecDeque};
@@ -49,7 +50,7 @@ pub(crate) struct YtState {
     pub status: Option<tools::Status>,
     pub busy: Option<YtTask>,
     /// Why the last fetch or check failed.
-    pub error: Option<String>,
+    pub error: Option<Failure>,
 }
 
 /// What the settings window shows about ffmpeg beyond what was found.
@@ -57,21 +58,21 @@ pub(crate) struct YtState {
 pub(crate) struct FfState {
     pub fetching: bool,
     /// Why none is used: refused, broken, or the last fetch failed.
-    pub warning: Option<String>,
+    pub warning: Option<Failure>,
 }
 
 /// What the settings window shows about imported cookies: `None` until
 /// looked at, then what `CookieJar::summary` said.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CookieState {
-    pub summary: Option<Option<Result<Summary, String>>>,
+    pub summary: Option<Option<Result<Summary, Failure>>>,
 }
 
 /// What the settings window shows about the browser extension: `None` until
 /// looked at; `busy` while setting it up or removing it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BrowserState {
-    pub status: Option<Result<browser::Status, String>>,
+    pub status: Option<Result<browser::Status, Failure>>,
     pub busy: bool,
 }
 
@@ -92,7 +93,7 @@ pub(crate) struct Stash {
     pub playlist: bool,
     pub waiting: VecDeque<Waiting>,
     /// Shown once, by the first window.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Failure>,
 }
 
 pub(crate) struct Desktop {
@@ -152,9 +153,9 @@ impl Desktop {
         places: Places,
         save_settings: bool,
         ffmpeg: Option<reelgene_core::mux::Ffmpeg>,
-        ffmpeg_warning: Option<String>,
+        ffmpeg_warning: Option<Failure>,
         yt_dlp: YtDlpTool,
-        warnings: Vec<String>,
+        warnings: Vec<Failure>,
         running: bool,
         desktop: bool,
     ) -> Arc<Self> {
@@ -292,7 +293,7 @@ impl Desktop {
         });
     }
 
-    async fn find_ffmpeg(&self, accept: bool) -> Result<String, String> {
+    async fn find_ffmpeg(&self, accept: bool) -> Result<String, Failure> {
         let settings = self.settings();
         let (found, warning) =
             reelgene_app::app::find_ffmpeg(&settings, &self.places, accept).await;
@@ -303,7 +304,7 @@ impl Desktop {
         match (found, warning) {
             (Some(ff), _) => Ok(ff.version().to_owned()),
             (None, Some(why)) => Err(why),
-            (None, None) => Err(String::new()),
+            (None, None) => Err("".into()),
         }
     }
 
@@ -329,7 +330,7 @@ impl Desktop {
                         .await
                 }
             }
-            .map_err(|e| e.to_string());
+            .map_err(Failure::from);
             let result = match fetched {
                 Ok(_) => me.find_ffmpeg(false).await,
                 Err(e) => {
@@ -394,11 +395,11 @@ impl Desktop {
                 let mut state = lock(&me.yt_state);
                 state.busy = None;
                 state.status = status;
-                state.error = result.as_ref().err().map(ToString::to_string);
+                state.error = result.as_ref().err().map(Failure::from);
             }
             let _ = me.tx.send(Msg::YtDlp(
                 task,
-                result.map(|(_, v)| v.date()).map_err(|e| e.to_string()),
+                result.map(|(_, v)| v.date()).map_err(Failure::from),
             ));
             me.wake();
         });
@@ -412,7 +413,7 @@ impl Desktop {
             let (a, b) = (from.clone(), to.clone());
             let moved = tokio::task::spawn_blocking(move || reelgene_app::app::move_tools(&a, &b))
                 .await
-                .unwrap_or_else(|e| Err(e.to_string()));
+                .unwrap_or_else(|e| Err(e.to_string().into()));
             let _ = me.find_ffmpeg(false).await;
             me.refresh_yt_dlp();
             let result = moved.map(|_| to.display().to_string());
@@ -437,7 +438,7 @@ impl Desktop {
             .config()
             .cookies
             .and_then(|jar| jar.summary(cookies::now()))
-            .map(|s| s.map_err(|e| e.to_string()));
+            .map(|s| s.map_err(Failure::from));
         lock(&self.cookie_state).summary = Some(summary);
         self.wake();
     }
@@ -458,7 +459,7 @@ impl Desktop {
     }
 
     fn load_browser(&self) {
-        let status = browser::status(&self.places.data_dir).map_err(|e| e.to_string());
+        let status = browser::status(&self.places.data_dir).map_err(|e| browser_failure(&e));
         lock(&self.browser_state).status = Some(status);
         self.wake();
     }
@@ -474,7 +475,9 @@ impl Desktop {
                 true => browser::install(data).map(Some),
                 false => browser::remove(data).map(|_| None),
             };
-            let _ = me.tx.send(Msg::Browser(result.map_err(|e| e.to_string())));
+            let _ = me
+                .tx
+                .send(Msg::Browser(result.map_err(|e| browser_failure(&e))));
             lock(&me.browser_state).busy = false;
             me.load_browser();
         });
@@ -493,7 +496,7 @@ impl Desktop {
                 Some(file) => jar.import(file, cookies::now()).map(|_| true),
                 None => jar.remove().map(|()| false),
             };
-            let _ = me.tx.send(Msg::Cookies(result.map_err(|e| e.to_string())));
+            let _ = me.tx.send(Msg::Cookies(result.map_err(Failure::from)));
             me.refresh_cookies();
         });
     }
@@ -667,7 +670,7 @@ impl Desktop {
     pub fn rename(self: &Arc<Self>, ep: EpisodeId, name: String) {
         let me = Arc::clone(self);
         self.rt.spawn(async move {
-            let result = me.engine.rename(ep, &name).await.map_err(|e| e.to_string());
+            let result = me.engine.rename(ep, &name).await.map_err(Failure::from);
             let _ = me.tx.send(Msg::Renamed(ep, result));
             me.wake();
         });
@@ -806,12 +809,12 @@ impl Desktop {
             {
                 Msg::NoVideo {
                     url,
-                    error: e.to_string(),
+                    error: e.into(),
                 }
             }
             Err(e) => Msg::Discovered {
                 url,
-                result: Err(e.to_string()),
+                result: Err(e.into()),
             },
         };
         if !matches!(msg, Msg::ToName(_))
@@ -841,9 +844,18 @@ impl Desktop {
             .add(job)
             .await
             .map(|_| told)
-            .map_err(|e| e.to_string());
+            .map_err(Failure::from);
         Msg::Added { url, result }
     }
+}
+
+/// Setting up the extension: no browser there, or a file that cannot be written.
+fn browser_failure(e: &std::io::Error) -> Failure {
+    let kind = match e.kind() {
+        std::io::ErrorKind::NotFound => FailureKind::NoBrowser,
+        _ => FailureKind::File,
+    };
+    Failure::new(kind, e.to_string())
 }
 
 pub(crate) fn download_dir(settings: &Settings, places: &Places) -> PathBuf {

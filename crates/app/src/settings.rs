@@ -5,6 +5,7 @@
 //! be read is set aside as `settings.json.bad` rather than overwritten, and
 //! saving goes through a temporary file, so a crash never leaves half a file.
 
+use reelgene_core::failure::{Failure, FailureKind};
 use reelgene_core::hls::Quality;
 use reelgene_core::paths::{DEFAULT_TEMPLATE, SINGLE_TEMPLATE};
 use serde::{Deserialize, Serialize};
@@ -140,16 +141,16 @@ impl Default for Settings {
 impl Settings {
     /// Defaults when there is no file yet. `Err` carries a warning for the
     /// user when a broken file had to be set aside.
-    pub fn load(path: &Path) -> (Self, Option<String>) {
+    pub fn load(path: &Path) -> (Self, Option<Failure>) {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
             Err(e) => {
                 return (
                     Self::default(),
-                    Some(format!(
-                        "cannot read {}: {e}; using defaults",
-                        path.display()
+                    Some(Failure::new(
+                        FailureKind::SettingsReset,
+                        format!("cannot read {}: {e}; using defaults", path.display()),
                     )),
                 );
             }
@@ -164,7 +165,10 @@ impl Settings {
                     path.display(),
                     bad.display()
                 );
-                (Self::default(), Some(warning))
+                (
+                    Self::default(),
+                    Some(Failure::new(FailureKind::SettingsReset, warning)),
+                )
             }
         }
     }
@@ -324,7 +328,7 @@ mod tests {
         std::fs::write(&path, "{ not json").unwrap();
         let (s, warning) = Settings::load(&path);
         assert_eq!(s, Settings::default());
-        assert!(warning.unwrap().contains("settings.json.bad"));
+        assert!(warning.unwrap().detail.contains("settings.json.bad"));
         assert_eq!(
             std::fs::read_to_string(dir.join("settings.json.bad")).unwrap(),
             "{ not json"

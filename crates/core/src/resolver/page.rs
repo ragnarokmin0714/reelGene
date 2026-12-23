@@ -23,6 +23,7 @@
 
 use super::{Ctx, Discovered, EpisodeRef, ItemKind, MediaKind, Resolved, Resolver};
 use crate::error::{Error, Result};
+use crate::failure::FailureKind::NoVideo;
 use crate::sift::{self, Verdict};
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -123,7 +124,7 @@ impl Resolver for Page {
             .map(|c| vec![("Cookie".into(), c)])
             .unwrap_or_default();
         let html = cx.get_text(&page, &headers).await?;
-        let gone = || Error::resolver(ID, "the video is no longer on the page");
+        let gone = || Error::Explained(NoVideo, "the video is no longer on the page".into());
         let (url, kind) = match hint["path"].as_str() {
             Some(path) => scripted(&html, &page)
                 .into_iter()
@@ -255,7 +256,10 @@ fn address(url: &Url) -> String {
 async fn sifted(html: &str, page: &Url, cx: &Ctx<'_>) -> Result<Vec<Url>> {
     let found = scripted(html, page);
     if found.is_empty() {
-        return Err(Error::resolver(ID, "found no video on this page"));
+        return Err(Error::Explained(
+            NoVideo,
+            "found no video on this page".into(),
+        ));
     }
     let headers = [("Referer".to_owned(), page.to_string())];
     let measured = futures::future::join_all(
@@ -290,8 +294,8 @@ async fn sifted(html: &str, page: &Url, cx: &Ctx<'_>) -> Result<Vec<Url>> {
         .map(|(u, _)| u)
         .collect();
     if kept.is_empty() {
-        return Err(Error::resolver(
-            ID,
+        return Err(Error::Explained(
+            NoVideo,
             format!("the page's scripts name {named} playlists, but none could be read"),
         ));
     }

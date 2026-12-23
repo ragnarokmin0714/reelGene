@@ -96,6 +96,10 @@ pub enum Error {
     #[error("cancelled")]
     Cancelled,
 
+    /// Said in full here, and told apart for the person reading it.
+    #[error("{1}")]
+    Explained(crate::failure::FailureKind, String),
+
     #[error("{0}")]
     Invalid(String),
 }

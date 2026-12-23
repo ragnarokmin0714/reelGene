@@ -5,6 +5,7 @@
 //! released when the process exits, crashes included, so there is no stale
 //! lock file to clean up.
 
+use reelgene_core::failure::{Failure, FailureKind};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
 
@@ -17,7 +18,7 @@ pub struct Instance {
 #[derive(Debug)]
 pub enum LockError {
     Running,
-    Other(String),
+    Other(Failure),
 }
 
 impl std::fmt::Display for LockError {
@@ -26,14 +27,14 @@ impl std::fmt::Display for LockError {
             Self::Running => f.write_str(
                 "reelgene is already running (window or another command); close it first",
             ),
-            Self::Other(e) => f.write_str(e),
+            Self::Other(e) => e.fmt(f),
         }
     }
 }
 
 impl Instance {
     pub fn acquire(data_dir: &Path) -> Result<Self, LockError> {
-        let other = LockError::Other;
+        let other = |detail: String| LockError::Other(Failure::new(FailureKind::File, detail));
         std::fs::create_dir_all(data_dir)
             .map_err(|e| other(format!("cannot create {}: {e}", data_dir.display())))?;
         let path = data_dir.join("reelgene.lock");

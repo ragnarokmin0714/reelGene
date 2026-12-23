@@ -9,6 +9,7 @@ use eframe::egui::{self, RichText};
 use reelgene_app::places::Places;
 use reelgene_app::settings::Settings;
 use reelgene_core::engine::{Discovery, QualityOption};
+use reelgene_core::failure::Failure;
 use reelgene_core::hls::Playlist;
 use reelgene_core::paths::{NameVars, render_template};
 use reelgene_core::resolver::page_episode;
@@ -233,7 +234,7 @@ impl PasteForm {
                 Ok(summary(t, &read.playlist))
             }
             Err(_) if !pasted::looks_like_playlist(&text) => Err(t.paste_not_playlist.to_owned()),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(t.failure(&e.into()).to_owned()),
         };
         self.text = text;
     }
@@ -829,10 +830,13 @@ pub(super) fn ui(
             (t.paste_passed)(c.encrypted),
         ),
         Check::Failed(f) => {
-            let mut text = format!("{} — {}", (t.paste_stage)(f.stage), f.error);
-            if f.error.is_expired_url() {
-                text = format!("{text}\n{}", t.paste_expired);
-            }
+            let failure = Failure::from(&f.error);
+            let mut text = if f.error.is_expired_url() {
+                format!("{}\n{failure}", t.paste_expired)
+            } else {
+                t.failure_full(&failure)
+            };
+            text.insert_str(0, &format!("{} — ", (t.paste_stage)(f.stage)));
             line(ui, Some(Icon::Warning), p.danger, &text);
         }
     }

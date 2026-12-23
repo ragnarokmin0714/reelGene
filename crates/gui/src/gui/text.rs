@@ -5,6 +5,7 @@
 
 use reelgene_core::cookies::Summary;
 use reelgene_core::engine::{Notice, Status};
+use reelgene_core::failure::{Failure, FailureKind};
 use reelgene_core::resolver::Items;
 use reelgene_core::resolver::pasted::Stage;
 
@@ -129,6 +130,8 @@ pub struct Text {
     pub not_replaced: fn(&str) -> String,
     pub not_deleted: fn(&str) -> String,
     pub not_saved: &'static str,
+    /// `why.rs`; `None` when the detail says it best.
+    pub why: fn(FailureKind) -> Option<&'static str>,
     pub left: fn(&str) -> String,
 
     pub counts: fn(usize, usize, usize, usize) -> String,
@@ -463,6 +466,7 @@ pub static EN: Text = Text {
     },
     not_saved: "The queue could not be saved: the disk may be full. Free some space, or finished \
                 videos may download again after a restart",
+    why: super::why::en,
     left: |t| format!("{t} left"),
     counts: |d, q, ok, f| {
         let mut s = format!("{d} downloading · {q} queued · {ok} done");
@@ -863,6 +867,7 @@ pub static ZH_TW: Text = Text {
         format!("沒辦法刪除「{name}」：可能正在播放中。它還留在清單裡，關掉播放器後再移除一次")
     },
     not_saved: "佇列存不進硬碟，可能是空間滿了。請清出一些空間，不然重新啟動後可能會重複下載已完成的影片",
+    why: super::why::zh_tw,
     left: |t| format!("剩 {t}"),
     counts: |d, q, ok, f| {
         let mut s = format!("下載中 {d} · 排隊 {q} · 完成 {ok}");
@@ -1152,7 +1157,20 @@ impl Text {
             Status::Assembling => self.assembling.into(),
             Status::Paused => self.paused.into(),
             Status::Done { .. } => self.done.into(),
-            Status::Failed { error } => format!("{}: {error}", self.failed),
+            Status::Failed { error } => format!("{}: {}", self.failed, self.failure(error)),
+        }
+    }
+
+    /// Why something failed, and what to do about it.
+    pub fn failure<'a>(&self, failure: &'a Failure) -> &'a str {
+        (self.why)(failure.kind).unwrap_or(&failure.detail)
+    }
+
+    /// The same with the detail under it: the address, the file, the numbers.
+    pub fn failure_full(&self, failure: &Failure) -> String {
+        match (self.why)(failure.kind) {
+            Some(why) => format!("{why}\n{}", failure.detail),
+            None => failure.detail.clone(),
         }
     }
 
@@ -1197,11 +1215,26 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_is_put_in_the_users_language_and_keeps_its_detail() {
+        let refused = Failure::new(FailureKind::Refused, "HTTP 403 from https://cdn.example/a");
+        assert!(ZH_TW.failure(&refused).starts_with("伺服器拒絕了"));
+        assert!(EN.failure(&refused).starts_with("The server refused"));
+        let full = ZH_TW.failure_full(&refused);
+        assert!(
+            full.ends_with("\nHTTP 403 from https://cdn.example/a"),
+            "{full}"
+        );
+        // English for the first time only where nothing better is known.
+        let other = Failure::from("odd");
+        assert_eq!(ZH_TW.failure_full(&other), "odd");
+    }
+
+    #[test]
     fn failed_status_carries_its_reason() {
         let s = EN.status(&Status::Failed {
             error: "HTTP 404".into(),
         });
-        assert_eq!(s, "Failed: HTTP 404");
+        assert_eq!(s, "Failed: HTTP 404", "of no known kind: as it came");
         assert_eq!(ZH_TW.status(&Status::Paused), "已暫停");
     }
 }

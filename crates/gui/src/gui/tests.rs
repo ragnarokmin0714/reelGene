@@ -1779,6 +1779,7 @@ mod screens {
     use super::*;
     use crate::gui::Grabbed;
     use reelgene_core::engine::{EpisodeId, EpisodeView, JobId, JobView, Progress, Status};
+    use reelgene_core::failure::{Failure, FailureKind};
 
     fn out() -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/screens");
@@ -1845,7 +1846,10 @@ mod screens {
                         6,
                         "第6集 重逢",
                         Status::Failed {
-                            error: "HTTP 404 from https://cdn.example/seg6.ts".into(),
+                            error: Failure::new(
+                                FailureKind::NotFound,
+                                "HTTP 404 from https://cdn.example/seg6.ts",
+                            ),
                         },
                     ),
                 ],
@@ -2027,6 +2031,20 @@ mod screens {
         shoot("queue-dark", Dark, "en", demo);
         shoot("queue-light", Light, "en", demo);
         shoot("queue-zh", Dark, "zh-TW", demo);
+        shoot("failures", Dark, "zh-TW", |g| {
+            demo(g);
+            g.toast_failure(&Failure::new(
+                FailureKind::NoVideoNoYtDlp,
+                "found no video on this page (with yt-dlp installed, reelgene tries pages like \
+                 this too)",
+            ));
+            g.toast_failure(&Failure::new(
+                FailureKind::QueueSetAside,
+                "the queue was damaged (database disk image is malformed): it was moved to \
+                 /home/me/.local/share/reelgene/queue.db.bad, and an empty one started. Videos \
+                 already downloaded are not affected",
+            ));
+        });
         shoot("grabbed", Dark, "zh-TW", |g| {
             demo(g);
             for link in detect::find_links(

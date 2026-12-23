@@ -16,6 +16,7 @@
 use super::{civil_from_days, hash, join, parse_sums, read_record, sha256_file, write_record};
 use crate::cookies::CookieJar;
 use crate::error::{Error, Result};
+use crate::failure::FailureKind;
 use crate::http::{FileDownload, Http};
 use crate::mux;
 use crate::pgp::PublicKey;
@@ -237,13 +238,20 @@ impl YtDlpTool {
     ) -> Result<(PathBuf, Verified)> {
         let config = self.config();
         if let Some(own) = &config.configured {
-            return Err(Error::Invalid(format!(
-                "settings name a yt-dlp of their own ({}); clear that to use the one reelgene fetches",
-                own.display()
-            )));
+            return Err(Error::Explained(
+                FailureKind::OwnYtDlp,
+                format!(
+                    "settings name a yt-dlp of their own ({}); clear that to use the one reelgene fetches",
+                    own.display()
+                ),
+            ));
         }
-        let file = release_file()
-            .ok_or_else(|| Error::Unsupported("yt-dlp has no build for this system".into()))?;
+        let file = release_file().ok_or_else(|| {
+            Error::Explained(
+                FailureKind::WrongSystem,
+                "yt-dlp has no build for this system".into(),
+            )
+        })?;
         let (sums, signed) = self.signed_sums(http, cancel).await?;
         let want = sums
             .into_iter()
@@ -305,10 +313,13 @@ impl YtDlpTool {
     ) -> Result<(PathBuf, Verified)> {
         let config = self.config();
         if let Some(own) = &config.configured {
-            return Err(Error::Invalid(format!(
-                "settings name a yt-dlp of their own ({}); clear that to import one",
-                own.display()
-            )));
+            return Err(Error::Explained(
+                FailureKind::OwnYtDlp,
+                format!(
+                    "settings name a yt-dlp of their own ({}); clear that to import one",
+                    own.display()
+                ),
+            ));
         }
         let sha = hash(src).await?;
         let (sums, signed) = self.signed_sums(http, cancel).await?;
@@ -319,11 +330,14 @@ impl YtDlpTool {
             )));
         };
         if !fits_this_system(&file) {
-            return Err(Error::Invalid(format!(
-                "{} is yt-dlp's {file}, for another system; this one takes {}",
-                src.display(),
-                release_file().unwrap_or("none")
-            )));
+            return Err(Error::Explained(
+                FailureKind::WrongSystem,
+                format!(
+                    "{} is yt-dlp's {file}, for another system; this one takes {}",
+                    src.display(),
+                    release_file().unwrap_or("none")
+                ),
+            ));
         }
         let exe = if cfg!(windows) {
             "yt-dlp.exe"
@@ -367,10 +381,12 @@ impl YtDlpTool {
         cancel: &CancellationToken,
     ) -> Result<(Vec<(String, String)>, u64)> {
         let config = self.config();
-        let key = config
-            .key
-            .as_ref()
-            .map_err(|e| Error::Invalid(format!("the yt-dlp signing key in settings: {e}")))?;
+        let key = config.key.as_ref().map_err(|e| {
+            Error::Explained(
+                FailureKind::SettingsYtDlp,
+                format!("the yt-dlp signing key in settings: {e}"),
+            )
+        })?;
         let sums = http
             .get_text(&join(&config.source, SUMS)?, &[], cancel)
             .await?;

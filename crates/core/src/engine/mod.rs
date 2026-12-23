@@ -18,6 +18,7 @@ mod meter;
 mod worker;
 
 use crate::error::{Error, Result};
+use crate::failure::{Failure, FailureKind};
 use crate::http::{Http, HttpConfig};
 use crate::mux::Ffmpeg;
 use crate::net;
@@ -233,7 +234,7 @@ pub enum Status {
     /// Failed for a transient reason; tries again by itself.
     Waiting {
         retry_in: Duration,
-        error: String,
+        error: Failure,
     },
     Resolving,
     Downloading,
@@ -243,7 +244,7 @@ pub enum Status {
         output: PathBuf,
     },
     Failed {
-        error: String,
+        error: Failure,
     },
 }
 
@@ -513,9 +514,13 @@ impl Engine {
             }
         }
         Err(match (last, missing) {
-            (Some(e), Some(program)) => Error::Unsupported(format!(
-                "{e} (with {program} installed, reelgene tries pages like this too)"
-            )),
+            (Some(e), Some(program)) => Error::Explained(
+                match e.kind() {
+                    FailureKind::NoVideo => FailureKind::NoVideoNoYtDlp,
+                    kind => kind,
+                },
+                format!("{e} (with {program} installed, reelgene tries pages like this too)"),
+            ),
             (Some(e), None) => e,
             (None, Some(program)) => Error::Missing(program),
             (None, None) => Error::Unsupported(format!("no resolver handles {}", net::redact(url))),
@@ -662,7 +667,7 @@ enum Run {
     Waiting {
         cancel: CancellationToken,
         retry_in: Duration,
-        error: String,
+        error: Failure,
     },
 }
 
@@ -863,10 +868,12 @@ impl Scheduler {
     }
 
     async fn rename(&mut self, id: EpisodeId, name: &str) -> Result<PathBuf> {
-        let slot = self
-            .slots
-            .get(&id)
-            .ok_or_else(|| Error::Invalid("that download is no longer in the queue".into()))?;
+        let slot = self.slots.get(&id).ok_or_else(|| {
+            Error::Explained(
+                FailureKind::Gone,
+                "that download is no longer in the queue".into(),
+            )
+        })?;
         let (EpisodeState::Done, Some(output)) = (slot.rec.state, slot.rec.output.clone()) else {
             return Err(Error::Invalid(
                 "only a finished download can be renamed".into(),
@@ -981,11 +988,11 @@ impl Scheduler {
                             } => (*d).min(Duration::from_secs(3600)),
                             _ => delay,
                         };
-                        self.wait(id, retry_in, e.to_string());
+                        self.wait(id, retry_in, (&e).into());
                     }
                     None => {
                         self.batch.failed += 1;
-                        self.set_state(id, EpisodeState::Failed, Some(e.to_string()))
+                        self.set_state(id, EpisodeState::Failed, Some((&e).into()))
                             .await;
                     }
                 }
@@ -1089,7 +1096,8 @@ impl Scheduler {
                 .catch_unwind()
                 .await
                 .unwrap_or_else(|_| {
-                    Err(Error::Invalid(
+                    Err(Error::Explained(
+                        FailureKind::Bug,
                         "internal error while downloading (a bug; please report it)".into(),
                     ))
                 });
@@ -1097,7 +1105,7 @@ impl Scheduler {
         });
     }
 
-    fn wait(&mut self, id: EpisodeId, retry_in: Duration, error: String) {
+    fn wait(&mut self, id: EpisodeId, retry_in: Duration, error: Failure) {
         let Some(tx) = self.tx.upgrade() else { return };
         let Some(slot) = self.slots.get_mut(&id) else {
             return;
@@ -1163,7 +1171,7 @@ impl Scheduler {
         self.sh.emit(Event::Removed { job, episode: id });
     }
 
-    async fn set_state(&mut self, id: EpisodeId, state: EpisodeState, error: Option<String>) {
+    async fn set_state(&mut self, id: EpisodeId, state: EpisodeState, error: Option<Failure>) {
         let Some(slot) = self.slots.get_mut(&id) else {
             return;
         };
@@ -1290,14 +1298,20 @@ async fn rename_to_free(from: &Path, to: &Path) -> Result<()> {
         _ => tokio::fs::try_exists(to).await.unwrap_or(true),
     };
     if taken {
-        return Err(Error::Invalid(format!(
-            "{} already exists",
-            to.file_name().unwrap_or_default().to_string_lossy()
-        )));
+        return Err(Error::Explained(
+            FailureKind::NameTaken,
+            format!(
+                "{} already exists",
+                to.file_name().unwrap_or_default().to_string_lossy()
+            ),
+        ));
     }
     tokio::fs::rename(from, to).await.map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound && !from.exists() {
-            Error::Invalid(format!("the file is no longer at {}", from.display()))
+            Error::Explained(
+                FailureKind::Gone,
+                format!("the file is no longer at {}", from.display()),
+            )
         } else {
             Error::io(to, e)
         }
@@ -1342,7 +1356,7 @@ fn status_of(slot: &Slot) -> Status {
                 output: slot.rec.output.clone().unwrap_or_default(),
             },
             EpisodeState::Failed => Status::Failed {
-                error: slot.rec.error.clone().unwrap_or_default(),
+                error: slot.rec.error.clone().unwrap_or_else(|| "".into()),
             },
         },
     }

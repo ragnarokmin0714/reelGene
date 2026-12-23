@@ -6,6 +6,7 @@ use crate::places::Places;
 use crate::settings::Settings;
 use reelgene_core::Error;
 use reelgene_core::engine::{Engine, EngineConfig};
+use reelgene_core::failure::{Failure, FailureKind};
 use reelgene_core::http::HttpConfig;
 use reelgene_core::mux::{self, Ffmpeg};
 use reelgene_core::pgp::PublicKey;
@@ -28,11 +29,11 @@ pub struct App {
     pub settings: Settings,
     pub ffmpeg: Option<Ffmpeg>,
     /// Why no ffmpeg is used, when one was found but refused.
-    pub ffmpeg_warning: Option<String>,
+    pub ffmpeg_warning: Option<Failure>,
     /// Reads pages no resolver handles, once checked against its releases.
     pub yt_dlp: YtDlpTool,
     /// Things the user should hear about, for the front end to show.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Failure>,
     _instance: Instance,
 }
 
@@ -41,14 +42,14 @@ pub struct App {
 #[derive(Debug)]
 pub enum OpenError {
     Running(PathBuf),
-    Other(String),
+    Other(Failure),
 }
 
 impl std::fmt::Display for OpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Running(_) => LockError::Running.fmt(f),
-            Self::Other(e) => f.write_str(e),
+            Self::Other(e) => e.fmt(f),
         }
     }
 }
@@ -61,7 +62,8 @@ impl From<OpenError> for String {
 
 impl App {
     pub async fn open() -> Result<Self, OpenError> {
-        let places = Places::detect().map_err(OpenError::Other)?;
+        let places =
+            Places::detect().map_err(|e| OpenError::Other(Failure::new(FailureKind::File, e)))?;
         let instance = match Instance::acquire(&places.data_dir) {
             Ok(i) => i,
             Err(LockError::Running) => return Err(OpenError::Running(places.data_dir)),
@@ -80,17 +82,18 @@ impl App {
         );
         let file = places.settings_file();
         let (mut settings, warning) = Settings::load(&file);
-        let mut warnings: Vec<String> = warning.into_iter().collect();
+        let mut warnings: Vec<Failure> = warning.into_iter().collect();
         if let Some(note) = drop_archived_ffmpeg(&mut settings) {
-            warnings.push(match settings.save(&file) {
+            let detail = match settings.save(&file) {
                 Ok(()) => note,
                 Err(e) => format!("{note}, but cannot write {}: {e}", file.display()),
-            });
+            };
+            warnings.push(Failure::new(FailureKind::SettingsFfmpegCleared, detail));
         }
         if !file.exists() {
             // Gives people a file to edit, with every option spelled out.
             if let Err(e) = settings.save(&file) {
-                warnings.push(format!("cannot write {}: {e}", file.display()));
+                warnings.push(Failure::file(&file, &e));
             }
         }
         warnings.extend(tools_dirs(&settings, &places).warning);
@@ -128,31 +131,35 @@ impl App {
     /// The engine, and a warning for the user when the queue was damaged and
     /// had to be set aside: reelgene that does not open at all, with nothing
     /// but "file is not a database", leaves no way out.
-    pub async fn engine(&self, autostart: bool) -> Result<(Engine, Option<String>), String> {
+    pub async fn engine(&self, autostart: bool) -> Result<(Engine, Option<Failure>), Failure> {
         let queue = self.places.queue_db();
         let mut warning = None;
         let engine = match Engine::start(self.engine_config(autostart)?).await {
             Err(Error::StoreDamaged(why)) => {
-                let aside = Store::set_aside(&queue)
-                    .map_err(|e| format!("{} is damaged ({why}): {e}", queue.display()))?;
+                let aside = Store::set_aside(&queue).map_err(|e| {
+                    let detail = format!("{} is damaged ({why}): {e}", queue.display());
+                    Failure::new(FailureKind::Queue, detail)
+                })?;
                 let text = format!(
                     "the queue was damaged ({why}): it was moved to {}, and an empty one started. \
                      Videos already downloaded are not affected",
                     aside.display()
                 );
                 log::error!("{text}");
-                warning = Some(text);
+                warning = Some(Failure::new(FailureKind::QueueSetAside, text));
                 Engine::start(self.engine_config(autostart)?).await
             }
             other => other,
         };
-        let engine =
-            engine.map_err(|e| format!("cannot open the queue ({}): {e}", queue.display()))?;
+        let engine = engine.map_err(|e| {
+            let detail = format!("cannot open the queue ({}): {e}", queue.display());
+            Failure::new(e.kind(), detail)
+        })?;
         crate::logging::follow(&engine);
         Ok((engine, warning))
     }
 
-    fn engine_config(&self, autostart: bool) -> Result<EngineConfig, String> {
+    fn engine_config(&self, autostart: bool) -> Result<EngineConfig, Failure> {
         Ok(EngineConfig {
             db_path: Some(self.places.queue_db()),
             http: http_config(&self.settings)?,
@@ -177,7 +184,7 @@ impl App {
 }
 
 /// Requests as the settings want them: proxy, speed limit, user agent.
-pub fn http_config(settings: &Settings) -> Result<HttpConfig, String> {
+pub fn http_config(settings: &Settings) -> Result<HttpConfig, Failure> {
     let mut http = HttpConfig {
         per_host: settings.per_host,
         speed_limit: settings.speed_limit.saturating_mul(1000),
@@ -188,10 +195,9 @@ pub fn http_config(settings: &Settings) -> Result<HttpConfig, String> {
     }
     // A proxy that does not parse stops here: going direct instead would
     // be a surprise to someone who set one.
-    http.proxy = settings
-        .proxy
-        .parse()
-        .map_err(|e: reelgene_core::Error| format!("settings: {e}"))?;
+    http.proxy = settings.proxy.parse().map_err(|e: reelgene_core::Error| {
+        Failure::new(FailureKind::SettingsProxy, format!("settings: {e}"))
+    })?;
     Ok(http)
 }
 
@@ -207,7 +213,7 @@ pub fn registry(yt_dlp: YtDlpTool) -> Registry {
 /// How yt-dlp is found and checked, from the settings: the yt-dlp set there,
 /// else one in the tools folder, else PATH; the key set there, else the
 /// built-in one.
-pub fn yt_dlp_config(settings: &Settings, places: &Places) -> (YtDlpConfig, Vec<String>) {
+pub fn yt_dlp_config(settings: &Settings, places: &Places) -> (YtDlpConfig, Vec<Failure>) {
     let tools = tools_dirs(settings, places);
     let mut config = YtDlpConfig::new(
         tools.own(settings.yt_dlp.as_deref(), "yt-dlp"),
@@ -242,6 +248,10 @@ pub fn yt_dlp_config(settings: &Settings, places: &Places) -> (YtDlpConfig, Vec<
             warnings.push(format!("the yt-dlp signing key in settings: {e}"));
         }
     }
+    let warnings = warnings
+        .into_iter()
+        .map(|w| Failure::new(FailureKind::SettingsYtDlp, w))
+        .collect();
     (config, warnings)
 }
 
@@ -310,7 +320,7 @@ pub struct ToolsDirs {
     pub dir: PathBuf,
     pub also: Vec<PathBuf>,
     /// Why the folder set in settings is not used.
-    pub warning: Option<String>,
+    pub warning: Option<Failure>,
 }
 
 impl ToolsDirs {
@@ -351,6 +361,7 @@ pub fn tools_dirs(settings: &Settings, places: &Places) -> ToolsDirs {
                     dir.display(),
                     default.display()
                 );
+                let warning = Failure::new(FailureKind::SettingsTools, warning);
                 (default.clone(), Some(warning))
             }
         },
@@ -386,14 +397,14 @@ pub fn tools_in(dir: &Path) -> Vec<PathBuf> {
 /// changed. One already in `to` stays and the old one is left where it
 /// was. Their check records go by checksum, so they still pass there.
 /// Returns what was moved.
-pub fn move_tools(from: &Path, to: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn move_tools(from: &Path, to: &Path) -> Result<Vec<PathBuf>, Failure> {
     let mut moved = Vec::new();
     for src in tools_in(from) {
         let dst = to.join(src.file_name().unwrap_or_default());
         if dst.exists() {
             continue;
         }
-        std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+        std::fs::create_dir_all(to).map_err(|e| Failure::file(to, &e))?;
         // Across disks a rename fails: copy (permissions too), then remove.
         if std::fs::rename(&src, &dst).is_err() {
             let part = dst.with_extension("part");
@@ -401,7 +412,7 @@ pub fn move_tools(from: &Path, to: &Path) -> Result<Vec<PathBuf>, String> {
                 .and_then(|_| std::fs::rename(&part, &dst))
                 .map_err(|e| {
                     let _ = std::fs::remove_file(&part);
-                    format!("{}: {e}", dst.display())
+                    Failure::file(&dst, &e)
                 })?;
             let _ = std::fs::remove_file(&src);
         }
@@ -436,7 +447,7 @@ pub async fn find_ffmpeg(
     settings: &Settings,
     places: &Places,
     accept: bool,
-) -> (Option<Ffmpeg>, Option<String>) {
+) -> (Option<Ffmpeg>, Option<Failure>) {
     let dirs = tools_dirs(settings, places);
     let set = dirs.own(settings.ffmpeg.as_deref(), "ffmpeg");
     let tools = dirs.search();
@@ -447,14 +458,19 @@ pub async fn find_ffmpeg(
         Some(p) if tools::is_archive(p) => (None, Some(archive_set(p))),
         other => (other, None),
     };
-    let with_note = |warning: Option<String>| match (&archive_note, warning) {
-        (Some(note), Some(w)) => Some(format!("{note}\n{w}")),
-        (note, w) => w.or_else(|| note.clone()),
+    let set_wrong = |detail: String| Failure::new(FailureKind::SettingsFfmpeg, detail);
+    let with_note = |warning: Option<Failure>| match (&archive_note, warning) {
+        (Some(note), Some(w)) => Some(set_wrong(format!("{note}\n{w}"))),
+        (note, w) => w.or_else(|| note.clone().map(set_wrong)),
     };
     let Some(path) = mux::locate(configured, &tools) else {
         log::info!("no ffmpeg found: playlists are kept as .ts");
-        let warning = configured
-            .map(|p| format!("the ffmpeg set in settings ({}) was not found", p.display()));
+        let warning = configured.map(|p| {
+            set_wrong(format!(
+                "the ffmpeg set in settings ({}) was not found",
+                p.display()
+            ))
+        });
         return (None, with_note(warning));
     };
     // Said in the log, so that a problem report shows which one made the MP4s.
@@ -515,7 +531,7 @@ async fn probe_found(
     tools: &[PathBuf],
     places: &Places,
     accept: bool,
-) -> (Option<Ffmpeg>, Option<String>) {
+) -> (Option<Ffmpeg>, Option<Failure>) {
     // One named in settings is the user's, one on PATH the system's.
     let in_tools = unset && tools.iter().any(|d| path.parent() == Some(d));
     if in_tools {
@@ -536,20 +552,29 @@ async fn probe_found(
                      if not, press Get ffmpeg",
                     path.display()
                 );
-                return (None, Some(warning));
+                return (
+                    None,
+                    Some(Failure::new(FailureKind::FfmpegChanged, warning)),
+                );
             }
-            Ok(Err(e)) => return (None, Some(e.to_string())),
+            Ok(Err(e)) => return (None, Some(e.into())),
             _ => {}
         }
     }
     match Ffmpeg::probe(&path).await {
         Ok(ff) => {
             let warning = ffmpeg_age_warning(ff.major(), ff.built(), reelgene_core::cookies::now());
-            (Some(ff), warning)
+            (
+                Some(ff),
+                warning.map(|w| Failure::new(FailureKind::FfmpegOld, w)),
+            )
         }
         Err(e) => (
             None,
-            Some(format!("{} does not work as ffmpeg: {e}", path.display())),
+            Some(Failure::new(
+                FailureKind::FfmpegBroken,
+                format!("{} does not work as ffmpeg: {e}", path.display()),
+            )),
         ),
     }
 }
@@ -627,7 +652,9 @@ mod tests {
         let (config, warnings) = yt_dlp_config(&settings, &places());
         assert_eq!(config.source.as_str(), tools::YT_DLP_RELEASES);
         assert!(
-            warnings.iter().any(|w| w.contains("download source")),
+            warnings
+                .iter()
+                .any(|w| w.detail.contains("download source")),
             "{warnings:?}"
         );
     }
@@ -653,9 +680,12 @@ mod tests {
         };
         let (_, warning) = find_ffmpeg(&settings, &places, false).await;
         let warning = warning.unwrap();
-        assert!(warning.contains("is an archive"), "{warning}");
-        assert!(warning.contains("source code"), "{warning}");
-        assert!(!warning.contains("does not work as ffmpeg"), "{warning}");
+        assert!(warning.detail.contains("is an archive"), "{warning}");
+        assert!(warning.detail.contains("source code"), "{warning}");
+        assert!(
+            !warning.detail.contains("does not work as ffmpeg"),
+            "{warning}"
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -805,7 +835,12 @@ mod tests {
         };
         let t = tools_dirs(&s, &p);
         assert_eq!(t.dir, a("/home/u/.local/share/reelgene/tools"));
-        assert!(t.warning.unwrap().contains("inside the download folder"));
+        assert!(
+            t.warning
+                .unwrap()
+                .detail
+                .contains("inside the download folder")
+        );
 
         let s = Settings {
             tools_dir: Some(a("/opt/tools")),

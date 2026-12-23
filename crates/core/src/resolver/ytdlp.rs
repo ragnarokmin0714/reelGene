@@ -15,6 +15,7 @@
 use super::{Ctx, Discovered, EpisodeRef, ItemKind, MediaKind, Resolved, Resolver};
 use crate::cookies;
 use crate::error::{Error, Result};
+use crate::failure::FailureKind;
 use crate::http::{Http, Proxy};
 use crate::net;
 use crate::tools::YtDlpTool;
@@ -68,8 +69,8 @@ impl YtDlp {
             Err(Failed::SignIn(why)) => why,
         };
         let Some(jar) = self.tool.config().cookies.filter(|j| j.has()) else {
-            return Err(Error::resolver(
-                ID,
+            return Err(Error::Explained(
+                FailureKind::SignIn,
                 format!(
                     "{why} (this video needs signing in: import a cookies.txt in \
                      Settings → Tools, or with `reelgene cookies import`)"
@@ -91,8 +92,8 @@ impl YtDlp {
         match outcome? {
             Ok(info) => Ok(info),
             Err(Failed::Other(e)) => Err(e),
-            Err(Failed::SignIn(why)) => Err(Error::resolver(
-                ID,
+            Err(Failed::SignIn(why)) => Err(Error::Explained(
+                FailureKind::CookiesRefused,
                 format!(
                     "{why} (asked to sign in even with the imported cookies: they may have \
                      expired or be for another account; export and import them again)"
@@ -128,7 +129,9 @@ impl YtDlp {
         let out = tokio::select! {
             _ = cancel.cancelled() => return Err(Error::Cancelled),
             out = tokio::time::timeout(TIMEOUT, child.wait_with_output()) => out
-                .map_err(|_| Error::resolver(ID, "yt-dlp did not answer in time"))?
+                .map_err(|_| {
+                    Error::Explained(FailureKind::YtDlp, "yt-dlp did not answer in time".into())
+                })?
                 .map_err(|e| Error::io(path, e))?,
         };
         if !out.status.success() {
@@ -139,15 +142,24 @@ impl YtDlp {
             if asks_to_sign_in(&out.stderr) {
                 return Ok(Err(Failed::SignIn(why)));
             }
-            return Ok(Err(Failed::Other(Error::resolver(ID, why))));
+            // Its answer when a site has no file with both picture and sound.
+            let kind = if why.contains("Requested format is not available") {
+                FailureKind::SeparateOnly
+            } else {
+                FailureKind::YtDlp
+            };
+            return Ok(Err(Failed::Other(Error::Explained(
+                kind,
+                format!("yt-dlp: {why}"),
+            ))));
         }
         if out.stdout.len() > MAX_OUTPUT {
             return Err(Error::TooLarge("yt-dlp's answer".into()));
         }
         Ok(serde_json::from_slice(&out.stdout).map_err(|e| {
-            Failed::Other(Error::resolver(
-                ID,
-                format!("an answer that is not JSON: {e}"),
+            Failed::Other(Error::Explained(
+                FailureKind::YtDlp,
+                format!("yt-dlp gave an answer that is not JSON: {e}"),
             ))
         }))
     }
@@ -280,9 +292,12 @@ impl Resolver for YtDlp {
         } else {
             (MediaKind::File, text(&info, "url"))
         };
-        let url = link
-            .and_then(web_link)
-            .ok_or_else(|| Error::resolver(ID, "yt-dlp found no single file or HLS stream"))?;
+        let url = link.and_then(web_link).ok_or_else(|| {
+            Error::Explained(
+                FailureKind::SeparateOnly,
+                "yt-dlp found no single file or HLS stream".into(),
+            )
+        })?;
         let headers = info["http_headers"]
             .as_object()
             .into_iter()

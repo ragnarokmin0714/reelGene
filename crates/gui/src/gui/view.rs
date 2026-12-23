@@ -301,7 +301,7 @@ fn grabbed(g: &Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
                             .truncate()
                             .sense(egui::Sense::click()),
                     )
-                    .on_hover_text(&page.error);
+                    .on_hover_text(t.failure_full(&page.error));
                 if extension_missing && note.clicked() {
                     actions.push(Action::OpenSettings(dialogs::Tab::Browser));
                 }
@@ -616,15 +616,17 @@ fn status_cell(t: &Text, animate: bool, ep: &EpRow, now: f64, ui: &mut egui::Ui,
             ui.label(RichText::new(t.done).color(p.success));
         }
         Status::Failed { error } => {
-            widgets::badge(ui, t.failed, p.danger).on_hover_text(error);
-            ui.add(Label::new(RichText::new(error).color(p.weak).size(12.0)).truncate())
-                .on_hover_text(error);
+            let full = t.failure_full(error);
+            widgets::badge(ui, t.failed, p.danger).on_hover_text(&full);
+            let why = RichText::new(t.failure(error)).color(p.weak).size(12.0);
+            ui.add(Label::new(why).truncate()).on_hover_text(full);
         }
         Status::Paused => {
             widgets::badge(ui, t.paused, p.warning);
         }
-        Status::Waiting { .. } => {
-            widgets::badge(ui, &t.status(&ep.status), p.warning);
+        Status::Waiting { error, .. } => {
+            widgets::badge(ui, &t.status(&ep.status), p.warning)
+                .on_hover_text(t.failure_full(error));
         }
         Status::Queued => {
             widgets::badge(ui, t.queued, p.weak);
@@ -714,7 +716,19 @@ fn toasts(g: &Gui, ctx: &egui::Context, p: &Palette) {
                                 (Icon::Check, p.success)
                             };
                             widgets::icon(ui, icon, 16.0, color);
-                            ui.add(Label::new(RichText::new(&toast.text).color(p.text)).wrap());
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                // Under a failure, its detail: for a report.
+                                let (text, detail) = toast
+                                    .text
+                                    .split_once('\n')
+                                    .map_or((toast.text.as_str(), None), |(t, d)| (t, Some(d)));
+                                ui.add(Label::new(RichText::new(text).color(p.text)).wrap());
+                                if let Some(detail) = detail {
+                                    let detail = RichText::new(detail).color(p.weak).size(12.0);
+                                    ui.add(Label::new(detail).wrap());
+                                }
+                            });
                         });
                     });
                 ui.add_space(6.0);

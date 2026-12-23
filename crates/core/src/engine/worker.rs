@@ -9,6 +9,7 @@ use super::{Event, Notice, Progress, Shared, Status};
 use crate::crypto;
 use crate::detect;
 use crate::error::{Error, Result};
+use crate::failure::FailureKind;
 use crate::hls::{self, ByteRange, KeyInfo, MediaPlaylist, Playlist};
 use crate::http::{FileDownload, Transfer};
 use crate::mux;
@@ -836,10 +837,13 @@ impl Worker<'_> {
         if net::may_follow(from, to) {
             Ok(())
         } else {
-            Err(Error::Invalid(format!(
-                "refusing to follow {} from a public address into the local network",
-                net::redact(to)
-            )))
+            Err(Error::Explained(
+                FailureKind::LocalNetwork,
+                format!(
+                    "refusing to follow {} from a public address into the local network",
+                    net::redact(to)
+                ),
+            ))
         }
     }
 

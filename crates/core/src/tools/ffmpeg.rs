@@ -15,6 +15,7 @@
 
 use super::{hash, join, parse_sums, read_record, sha256_file, write_record};
 use crate::error::{Error, Result};
+use crate::failure::FailureKind;
 use crate::http::{FileDownload, Http};
 use serde::{Deserialize, Serialize};
 use std::io::{BufReader, Read, Write};
@@ -136,13 +137,20 @@ impl FfmpegFetch {
         http: &Http,
         cancel: &CancellationToken,
     ) -> Result<(PathBuf, String)> {
-        let (platform, ext) = build_platform()
-            .ok_or_else(|| Error::Unsupported("there is no ffmpeg build for this system".into()))?;
+        let (platform, ext) = build_platform().ok_or_else(|| {
+            Error::Explained(
+                FailureKind::WrongSystem,
+                "there is no ffmpeg build for this system".into(),
+            )
+        })?;
         let sums = http
             .get_text(&join(&self.source, SUMS)?, &[], cancel)
             .await?;
         let (want, file, version) = pick(&parse_sums(&sums), platform, ext).ok_or_else(|| {
-            Error::Unsupported(format!("no ffmpeg build for {platform} is listed"))
+            Error::Explained(
+                FailureKind::WrongSystem,
+                format!("no ffmpeg build for {platform} is listed"),
+            )
         })?;
         let dir = &self.dir;
         std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
@@ -238,10 +246,10 @@ impl FfmpegFetch {
                 if had {
                     let _ = std::fs::rename(&old, &dest);
                 }
-                Err(Error::Invalid(format!(
-                    "{} was not imported: {e}",
-                    src.display()
-                )))
+                Err(Error::Explained(
+                    FailureKind::FfmpegArchive,
+                    format!("{} was not imported: {e}", src.display()),
+                ))
             }
         }
     }
@@ -279,7 +287,8 @@ impl Packed {
             .iter()
             .any(|ext| name.ends_with(ext))
         {
-            Err(Error::Unsupported(
+            Err(Error::Explained(
+                FailureKind::FfmpegArchive,
                 "reelgene reads .zip and .tar.xz archives: take the build in one of those, \
                  or unpack it and pick its ffmpeg"
                     .into(),
@@ -332,10 +341,16 @@ fn is_shared_library(name: &str) -> bool {
 /// end, to refuse a "shared" build, whose ffmpeg needs the libraries beside
 /// it (builds reelgene fetches itself are static).
 fn extract(archive: &Path, out: &Path, exe: &str, whole: bool) -> Result<()> {
-    let bad = |e: &dyn std::fmt::Display| Error::Invalid(format!("the ffmpeg archive: {e}"));
+    let bad = |e: &dyn std::fmt::Display| {
+        Error::Explained(
+            FailureKind::FfmpegArchive,
+            format!("the ffmpeg archive: {e}"),
+        )
+    };
     let wanted = |name: &str| name.replace('\\', "/").ends_with(&format!("/bin/{exe}"));
     let shared = || {
-        Error::Unsupported(
+        Error::Explained(
+            FailureKind::FfmpegArchive,
             "this is a \"shared\" build: its ffmpeg cannot start without the libraries \
              beside it. Take the build without \"-shared\" in its name"
                 .into(),
@@ -383,7 +398,10 @@ fn extract(archive: &Path, out: &Path, exe: &str, whole: bool) -> Result<()> {
     if found {
         Ok(())
     } else if source.all() {
-        Err(Error::Unsupported(source_code(exe)))
+        Err(Error::Explained(
+            FailureKind::FfmpegArchive,
+            source_code(exe),
+        ))
     } else {
         Err(bad(&format!("no bin/{exe} in it")))
     }
@@ -499,7 +517,7 @@ mod tests {
         ];
         std::fs::write(&archive, zip_of(&names)).unwrap();
         let e = extract(&archive, &dir.join("out"), "ffmpeg.exe", true).unwrap_err();
-        assert!(matches!(e, Error::Unsupported(_)), "{e}");
+        assert_eq!(e.kind(), FailureKind::FfmpegArchive, "{e}");
         assert!(e.to_string().contains("source code"), "{e}");
 
         // Some other archive missing the program is just that.
@@ -535,7 +553,7 @@ mod tests {
         assert!(!is_shared_library("x/bin/ffmpeg.exe"));
         assert!(matches!(
             Packed::of(Path::new("/d/ffmpeg.7z")),
-            Err(Error::Unsupported(_))
+            Err(Error::Explained(FailureKind::FfmpegArchive, _))
         ));
         assert!(matches!(
             Packed::of(Path::new("/d/B.TAR.XZ")),

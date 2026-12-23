@@ -15,6 +15,7 @@
 //!   after the file is in place.
 
 use crate::error::{Error, Result};
+use crate::failure::{Failure, FailureKind};
 use crate::hls::Quality;
 use crate::resolver::{EpisodeRef, Items, MediaKind};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -113,7 +114,7 @@ pub struct EpisodeRecord {
     /// ETag / Last-Modified of a single-file download in progress.
     pub validator: Option<String>,
     pub output: Option<PathBuf>,
-    pub error: Option<String>,
+    pub error: Option<Failure>,
 }
 
 /// Everything needed to queue a job.
@@ -206,6 +207,9 @@ const MIGRATIONS: &[&str] = &[
 "#,
     r#"
     ALTER TABLE job ADD COLUMN items TEXT NOT NULL DEFAULT 'episodes';
+"#,
+    r#"
+    ALTER TABLE episode ADD COLUMN error_kind TEXT;
 "#,
 ];
 
@@ -365,12 +369,13 @@ impl Store {
         &self,
         ep: EpisodeId,
         state: EpisodeState,
-        error: Option<String>,
+        error: Option<Failure>,
     ) -> Result<()> {
         self.call(move |conn| {
+            let (kind, detail) = error.map(|e| (e.kind.name(), e.detail)).unzip();
             conn.execute(
-                "UPDATE episode SET state = ?2, error = ?3 WHERE id = ?1",
-                params![ep.0, state.as_str(), error],
+                "UPDATE episode SET state = ?2, error = ?3, error_kind = ?4 WHERE id = ?1",
+                params![ep.0, state.as_str(), detail, kind],
             )?;
             Ok(())
         })
@@ -380,7 +385,7 @@ impl Store {
     pub async fn finish(&self, ep: EpisodeId, output: PathBuf) -> Result<()> {
         self.call(move |conn| {
             conn.execute(
-                "UPDATE episode SET state = 'done', error = NULL, output = ?2, validator = NULL
+                "UPDATE episode SET state = 'done', error = NULL, error_kind = NULL, output = ?2, validator = NULL
                  WHERE id = ?1",
                 params![ep.0, output.to_string_lossy()],
             )?;
@@ -535,10 +540,13 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let version = usize::try_from(version).unwrap_or(usize::MAX);
     if version > MIGRATIONS.len() {
-        return Err(Error::Store(format!(
-            "the queue database was written by a newer reelgene (schema {version}); \
-             not touching it"
-        )));
+        return Err(Error::Explained(
+            FailureKind::NewerQueue,
+            format!(
+                "the queue database was written by a newer reelgene (schema {version}); \
+                 not touching it"
+            ),
+        ));
     }
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
         let tx = conn.transaction()?;
@@ -636,7 +644,7 @@ fn load_job(conn: &Connection, id: i64) -> Result<Option<JobRecord>> {
 fn load_episodes(conn: &Connection, job: i64) -> Result<Vec<EpisodeRecord>> {
     let rows = conn
         .prepare(
-            "SELECT id, idx, title, hint, state, kind, plan, validator, output, error
+            "SELECT id, idx, title, hint, state, kind, plan, validator, output, error, error_kind
              FROM episode WHERE job_id = ?1 ORDER BY idx",
         )?
         .query_map(params![job], |r| {
@@ -654,7 +662,10 @@ fn load_episodes(conn: &Connection, job: i64) -> Result<Vec<EpisodeRecord>> {
                 plan: r.get(6)?,
                 validator: r.get(7)?,
                 output: r.get::<_, Option<String>>(8)?.map(PathBuf::from),
-                error: r.get(9)?,
+                error: match r.get::<_, Option<String>>(9)? {
+                    Some(detail) => Some(Failure::new(FailureKind::parse(r.get(10)?), detail)),
+                    None => None,
+                },
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -684,6 +695,12 @@ mod tests {
                 [],
             )
             .unwrap();
+            conn.execute(
+                "INSERT INTO episode (job_id, idx, title, hint, state, error)
+                 VALUES (1, 1, 'ep', '{}', 'failed', 'HTTP 404')",
+                [],
+            )
+            .unwrap();
         }
         let store = Store::open(&path).unwrap();
         let mut job = new_job(1);
@@ -703,6 +720,11 @@ mod tests {
             "kept, with nothing to tell"
         );
         assert!(!jobs[0].0.replace_existing, "an old job never replaces");
+        assert_eq!(
+            jobs[0].1[0].error,
+            Some("HTTP 404".into()),
+            "a failure from before kinds is shown as it was said"
+        );
         assert_eq!(notes[1].1.height, Some(1080));
         assert_eq!(notes[1].1.size, Some(63_000_000));
         std::fs::remove_dir_all(&dir).ok();
@@ -812,7 +834,11 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let (_, eps) = store.add_job(new_job(2)).await.unwrap();
         store
-            .set_state(eps[0].id, EpisodeState::Failed, Some("boom".into()))
+            .set_state(
+                eps[0].id,
+                EpisodeState::Failed,
+                Some(Failure::new(FailureKind::Drm, "boom")),
+            )
             .await
             .unwrap();
         store.set_validator(eps[1].id, Some("\"etag\"".into()));
@@ -822,7 +848,10 @@ mod tests {
             .unwrap();
         let loaded = &store.load().await.unwrap()[0].1;
         assert_eq!(loaded[0].state, EpisodeState::Failed);
-        assert_eq!(loaded[0].error.as_deref(), Some("boom"));
+        assert_eq!(
+            loaded[0].error,
+            Some(Failure::new(FailureKind::Drm, "boom"))
+        );
         assert_eq!(
             loaded[1].validator.as_deref(),
             Some("\"etag\""),

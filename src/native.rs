@@ -215,7 +215,7 @@ fn running() -> Result<bool, String> {
     match Instance::acquire(&places.data_dir) {
         Ok(_) => Ok(false),
         Err(LockError::Running) => Ok(true),
-        Err(LockError::Other(e)) => Err(e),
+        Err(LockError::Other(e)) => Err(e.into()),
     }
 }
 
