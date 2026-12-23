@@ -363,11 +363,18 @@ still be added with [yt-dlp](https://github.com/yt-dlp/yt-dlp): reelgene asks
 it what the page holds and where the video is, then downloads with its own
 engine, so resume, the speed limit and the local-network guard apply as
 usual. Only links you add yourself go to yt-dlp, never what the clipboard
-picks up. It is run with `--ignore-config`, and asked for one file with both
-picture and sound, or else for an HLS playlist, whose separate sound
-reelgene fetches and (with ffmpeg) joins like any other. A site that offers
-picture and sound only as two separate files does not work yet; reelgene
-says so. DRM-protected videos are refused.
+picks up. It is run with `--ignore-config`, and DRM-protected videos are
+refused.
+
+Many large sites keep picture and sound in **two separate files**. reelgene
+downloads both at once, each resumed where it stopped, and joins them with
+[ffmpeg](#ffmpeg-optional) without re-encoding. It does so when the site has
+nothing else, or when its complete file or HLS playlist stops at a lower
+quality. Without ffmpeg it takes the complete one if there is one, else it
+saves the sound beside the video. Of several encodes of one height it takes
+H.264, which plays everywhere, though newer ones are smaller. A site that
+offers only the many small pieces of a DASH manifest does not work yet;
+reelgene says so.
 
 **Only the official yt-dlp runs.** yt-dlp signs every release: a list of its
 files' SHA-256 checksums, with an OpenPGP signature from yt-dlp's release

@@ -24,6 +24,7 @@ mod title;
 pub mod ytdlp;
 
 use crate::error::{Error, Result};
+use crate::hls::Quality;
 use crate::http::Http;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -156,6 +157,106 @@ pub struct Resolved {
     pub headers: Vec<(String, String)>,
 }
 
+/// What an episode can be downloaded from now: at least one of the two.
+#[derive(Debug, Clone, Default)]
+pub struct Offer {
+    pub whole: Option<Whole>,
+    /// Picture and sound as a file each: offered when there is nothing
+    /// whole, or for the pictures taller than the whole one's.
+    pub apart: Option<Apart>,
+}
+
+/// Picture and sound together: one file, or a playlist.
+#[derive(Debug, Clone)]
+pub struct Whole {
+    pub from: Resolved,
+    /// Of its best picture.
+    pub grade: Grade,
+    /// See [`FileDownload::chunk`](crate::http::FileDownload::chunk).
+    pub chunk: Option<u64>,
+}
+
+impl From<Resolved> for Offer {
+    fn from(from: Resolved) -> Self {
+        Self {
+            whole: Some(Whole {
+                from,
+                grade: Grade::default(),
+                chunk: None,
+            }),
+            apart: None,
+        }
+    }
+}
+
+/// A video whose picture and sound are files of their own, to be joined.
+#[derive(Debug, Clone)]
+pub struct Apart {
+    /// The same picture in different qualities; never empty.
+    pub pictures: Vec<MediaFile>,
+    pub sound: MediaFile,
+}
+
+#[derive(Debug, Clone)]
+pub struct MediaFile {
+    pub url: Url,
+    pub headers: Vec<(String, String)>,
+    /// Which encode it is, the same at every resolve: what is on the disk
+    /// already is continued only with the same one.
+    pub id: String,
+    /// What the site calls its format (`mp4`, `webm`, `m4a`).
+    pub ext: String,
+    pub grade: Grade,
+    /// As [`Whole::chunk`].
+    pub chunk: Option<u64>,
+}
+
+/// How good a file is, as far as the site says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Grade {
+    pub height: Option<u32>,
+    /// Bits a second; 0 when not told.
+    pub bitrate: u64,
+    pub size: Option<u64>,
+}
+
+/// What a download takes from an [`Offer`].
+#[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)] // one a download, taken apart at once
+pub enum Pick {
+    Whole(Whole),
+    Apart {
+        picture: MediaFile,
+        sound: MediaFile,
+    },
+}
+
+impl Offer {
+    /// What `want` gets. Files that have to be joined are left when they
+    /// cannot be (`can_join`), unless there is nothing else.
+    pub fn pick(self, want: Quality, can_join: bool) -> Option<Pick> {
+        let apart = self.apart.filter(|_| can_join || self.whole.is_none());
+        let picture = apart.as_ref().and_then(|a| {
+            let grade = |p: &MediaFile| (p.grade.height, p.grade.bitrate);
+            match (&self.whole, want) {
+                (None, _) => want.pick(&a.pictures, grade),
+                // Every picture is taller than the whole one.
+                (Some(_), Quality::Worst) => None,
+                (Some(_), Quality::Height(h)) => {
+                    let fits = |p: &&MediaFile| p.grade.height.is_some_and(|ph| ph <= h);
+                    want.pick(a.pictures.iter().filter(fits), grade)
+                }
+                (Some(_), Quality::Best) => want.pick(&a.pictures, grade),
+            }
+            .cloned()
+        });
+        match (picture, apart, self.whole) {
+            (Some(picture), Some(Apart { sound, .. }), _) => Some(Pick::Apart { picture, sound }),
+            (_, _, whole) => whole.map(Pick::Whole),
+        }
+    }
+}
+
 /// What a resolver may use while it works.
 #[derive(Clone, Copy)]
 pub struct Ctx<'a> {
@@ -199,6 +300,13 @@ pub trait Resolver: Send + Sync {
     async fn discover(&self, url: &Url, cx: Ctx<'_>) -> Result<Discovered>;
 
     async fn resolve(&self, spec: &Value, hint: &Value, cx: Ctx<'_>) -> Result<Resolved>;
+
+    /// Everything the episode can be downloaded from now: what the engine
+    /// asks. Only a resolver of sites that keep picture and sound in separate
+    /// files has more to say than `resolve`.
+    async fn offer(&self, spec: &Value, hint: &Value, cx: Ctx<'_>) -> Result<Offer> {
+        Ok(self.resolve(spec, hint, cx).await?.into())
+    }
 
     /// The playlist itself, when the recipe holds it (one the user pasted)
     /// rather than `Resolved::url` naming where to fetch it. The URL then

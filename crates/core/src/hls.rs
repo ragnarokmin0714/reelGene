@@ -441,19 +441,35 @@ impl std::str::FromStr for Quality {
     }
 }
 
+impl Quality {
+    /// Which of `items` it gets, by their height and bits a second: the
+    /// tallest at or below a height, else the lowest there is.
+    pub(crate) fn pick<'a, T>(
+        self,
+        items: impl IntoIterator<Item = &'a T, IntoIter: Clone>,
+        grade: impl Fn(&T) -> (Option<u32>, u64),
+    ) -> Option<&'a T> {
+        let items = items.into_iter();
+        let key = |i: &&T| {
+            let (height, bitrate) = grade(i);
+            (height.unwrap_or(0), bitrate)
+        };
+        match self {
+            Quality::Best => items.max_by_key(key),
+            Quality::Worst => items.min_by_key(key),
+            Quality::Height(h) => items
+                .clone()
+                .filter(|i| grade(i).0.is_some_and(|ih| ih <= h))
+                .max_by_key(key)
+                .or_else(|| items.min_by_key(key)),
+        }
+    }
+}
+
 /// Pick a variant from a master playlist.
 pub fn select_variant(variants: &[Variant], want: Quality) -> &Variant {
-    let key = |v: &&Variant| (v.height.unwrap_or(0), v.bandwidth);
-    match want {
-        Quality::Best => variants.iter().max_by_key(key),
-        Quality::Worst => variants.iter().min_by_key(key),
-        Quality::Height(h) => variants
-            .iter()
-            .filter(|v| v.height.is_some_and(|vh| vh <= h))
-            .max_by_key(key)
-            .or_else(|| variants.iter().min_by_key(key)),
-    }
-    .expect("parse_master guarantees a non-empty variant list")
+    want.pick(variants, |v| (v.height, v.bandwidth))
+        .expect("parse_master guarantees a non-empty variant list")
 }
 
 /// The separate audio playlist a variant needs, if its sound is not muxed in:

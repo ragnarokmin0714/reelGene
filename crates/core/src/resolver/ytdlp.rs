@@ -12,7 +12,10 @@
 //! file cannot add downloads, commands or output of its own. Before every
 //! run it is checked against yt-dlp's signed releases (`tools.rs`).
 
-use super::{Ctx, Discovered, EpisodeRef, ItemKind, MediaKind, Resolved, Resolver};
+use super::{
+    Apart, Ctx, Discovered, EpisodeRef, Grade, ItemKind, MediaFile, MediaKind, Offer, Resolved,
+    Resolver, Whole,
+};
 use crate::cookies;
 use crate::error::{Error, Result};
 use crate::failure::FailureKind;
@@ -21,6 +24,7 @@ use crate::net;
 use crate::tools::YtDlpTool;
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -36,8 +40,10 @@ const MAX_OUTPUT: usize = 64 << 20;
 /// One file with both picture and sound, as a plain download or HLS; else
 /// any HLS video, for its master playlist: that lists the sound as audio
 /// renditions, which the engine fetches and joins like any other playlist's.
-/// Never DASH or separate files, which reelgene does not join.
-const FORMAT: &str = "b[protocol=https]/b[protocol=http]/b[protocol*=m3u8]/bv*[protocol*=m3u8]";
+/// The rest only keeps yt-dlp from failing: files for picture and sound each
+/// are read from its list of all formats (`apart`), whatever it picked.
+const FORMAT: &str =
+    "b[protocol=https]/b[protocol=http]/b[protocol*=m3u8]/bv*[protocol*=m3u8]/bv*+ba/b*";
 
 pub struct YtDlp {
     tool: YtDlpTool,
@@ -142,9 +148,8 @@ impl YtDlp {
             if asks_to_sign_in(&out.stderr) {
                 return Ok(Err(Failed::SignIn(why)));
             }
-            // Its answer when a site has no file with both picture and sound.
             let kind = if why.contains("Requested format is not available") {
-                FailureKind::SeparateOnly
+                FailureKind::OtherFormat
             } else {
                 FailureKind::YtDlp
             };
@@ -276,6 +281,14 @@ impl Resolver for YtDlp {
     }
 
     async fn resolve(&self, spec: &Value, hint: &Value, cx: Ctx<'_>) -> Result<Resolved> {
+        self.offer(spec, hint, cx)
+            .await?
+            .whole
+            .map(|w| w.from)
+            .ok_or_else(nothing_usable)
+    }
+
+    async fn offer(&self, spec: &Value, hint: &Value, cx: Ctx<'_>) -> Result<Offer> {
         let page = [text(hint, "url"), text(spec, "url")]
             .into_iter()
             .flatten()
@@ -284,28 +297,179 @@ impl Resolver for YtDlp {
         let info = self
             .run(&["--no-playlist", "-f", FORMAT], &page, cx.http, cx.cancel)
             .await?;
-        let protocol = text(&info, "protocol").unwrap_or_default();
-        let (kind, link) = if protocol.contains("m3u8") {
-            // The master playlist, so the engine picks the quality itself.
-            let link = text(&info, "manifest_url").or_else(|| text(&info, "url"));
-            (MediaKind::Hls, link)
-        } else {
-            (MediaKind::File, text(&info, "url"))
-        };
-        let url = link.and_then(web_link).ok_or_else(|| {
-            Error::Explained(
-                FailureKind::SeparateOnly,
-                "yt-dlp found no single file or HLS stream".into(),
-            )
-        })?;
-        let headers = info["http_headers"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-            .collect();
-        Ok(Resolved { url, kind, headers })
+        read_offer(&info).ok_or_else(nothing_usable)
     }
+}
+
+fn nothing_usable() -> Error {
+    Error::Explained(
+        FailureKind::OtherFormat,
+        "yt-dlp found neither files nor an HLS stream, only formats reelgene does not download"
+            .into(),
+    )
+}
+
+/// What yt-dlp's answer for one video can be downloaded from.
+fn read_offer(info: &Value) -> Option<Offer> {
+    let whole = whole(info);
+    let mut apart = apart(info);
+    if let Some(w) = &whole {
+        // Whole is simpler, and better at the same height.
+        apart = apart.zip(w.grade.height).and_then(|(mut a, h)| {
+            a.pictures
+                .retain(|p| p.grade.height.is_some_and(|ph| ph > h));
+            (!a.pictures.is_empty()).then_some(a)
+        });
+    }
+    (whole.is_some() || apart.is_some()).then_some(Offer { whole, apart })
+}
+
+/// The format yt-dlp picked, when it is one: a file, or an HLS playlist.
+fn whole(info: &Value) -> Option<Whole> {
+    if info["requested_formats"].is_array() {
+        return None;
+    }
+    let (kind, link) = match text(info, "protocol").unwrap_or_default() {
+        // The master playlist, so the engine picks the quality itself.
+        p if p.contains("m3u8") => {
+            let link = text(info, "manifest_url").or_else(|| text(info, "url"));
+            (MediaKind::Hls, link)
+        }
+        "http" | "https" | "" => (MediaKind::File, text(info, "url")),
+        _ => return None,
+    };
+    Some(Whole {
+        from: Resolved {
+            url: link.and_then(web_link)?,
+            kind,
+            headers: headers(info),
+        },
+        grade: grade(info, info),
+        chunk: chunk(info),
+    })
+}
+
+/// The files that hold only picture or only sound: every height's picture
+/// that plays in the most places, and the sound to go with it.
+fn apart(info: &Value) -> Option<Apart> {
+    // Never ends: there is no whole file to fetch.
+    if info["is_live"] == true {
+        return None;
+    }
+    let formats = info["formats"].as_array()?;
+    // yt-dlp lists them worst first.
+    let files = formats
+        .iter()
+        .filter(|f| matches!(text(f, "protocol"), Some("http" | "https")) && f["has_drm"] != true);
+    let codec = |f: &Value, key| text(f, key).unwrap_or("none").to_owned();
+    let (mut pictures, mut sounds) = (BTreeMap::<Option<u32>, &Value>::new(), Vec::new());
+    for f in files {
+        match (codec(f, "vcodec").as_str(), codec(f, "acodec").as_str()) {
+            ("none", "none") => {}
+            ("none", _) => sounds.push(f),
+            (_, "none") => {
+                let best = pictures.entry(grade(f, info).height).or_insert(f);
+                if plays(f) >= plays(best) {
+                    *best = f;
+                }
+            }
+            _ => {}
+        }
+    }
+    // One without a height cannot be compared with those that have one.
+    if pictures.len() > 1 {
+        pictures.remove(&None);
+    }
+    let pictures: Vec<_> = pictures.values().filter_map(|f| file(f, info)).collect();
+    let sound = file(sound(&sounds)?, info)?;
+    (!pictures.is_empty()).then_some(Apart { pictures, sound })
+}
+
+/// How sure a picture is to play on the user's machine; then how rich it is.
+/// H.264 plays everywhere. Windows brings no HEVC decoder, and shows HDR
+/// washed out on an ordinary screen.
+fn plays(format: &Value) -> (bool, u8, u64) {
+    let sdr = text(format, "dynamic_range").is_none_or(|r| r == "SDR");
+    let codec = text(format, "vcodec").unwrap_or_default();
+    let known = [
+        ("avc", 4),
+        ("h264", 4),
+        ("vp9", 3),
+        ("vp09", 3),
+        ("av01", 2),
+        ("hvc", 1),
+        ("hev", 1),
+        ("h265", 1),
+    ];
+    let rank = known.iter().find(|(name, _)| codec.starts_with(name));
+    (sdr, rank.map_or(0, |(_, r)| *r), bitrate(format))
+}
+
+/// The sound yt-dlp ranks best (the original language, the fullest), as AAC
+/// where that is offered in the same language and is not much poorer: it
+/// plays in every MP4 player, which Opus and FLAC do not.
+fn sound<'a>(sounds: &[&'a Value]) -> Option<&'a Value> {
+    let best = *sounds.last()?;
+    let enough = (bitrate(best) / 2).min(96_000);
+    let aac = sounds.iter().rev().find(|f| {
+        let codec = text(f, "acodec").unwrap_or_default();
+        (codec.starts_with("mp4a") || codec.starts_with("aac"))
+            && f["language"] == best["language"]
+            && f["language_preference"] == best["language_preference"]
+            && bitrate(f) >= enough
+    });
+    Some(aac.copied().unwrap_or(best))
+}
+
+fn file(format: &Value, info: &Value) -> Option<MediaFile> {
+    let exact = format["filesize"].as_u64().unwrap_or(0);
+    Some(MediaFile {
+        url: text(format, "url").and_then(web_link)?,
+        headers: headers(format),
+        id: format!("{}/{exact}", text(format, "format_id").unwrap_or_default()),
+        ext: text(format, "ext").unwrap_or_default().to_owned(),
+        grade: grade(format, info),
+        chunk: chunk(format),
+    })
+}
+
+/// How much to ask for at a time, where yt-dlp knows a CDN to slow down
+/// requests for more.
+fn chunk(format: &Value) -> Option<u64> {
+    let bytes = format["downloader_options"]["http_chunk_size"].as_u64()?;
+    // A wrong number must not turn a film into a million requests.
+    Some(bytes.max(1 << 20))
+}
+
+/// Its size is the site's own figure, else yt-dlp's estimate, else reckoned.
+fn grade(format: &Value, info: &Value) -> Grade {
+    let bitrate = bitrate(format);
+    let size = [&format["filesize"], &format["filesize_approx"]]
+        .into_iter()
+        .find_map(Value::as_u64)
+        .or_else(|| {
+            let secs = info["duration"].as_f64()?;
+            (bitrate > 0).then_some((bitrate as f64 * secs / 8.0) as u64)
+        });
+    Grade {
+        height: format["height"].as_u64().and_then(|h| h.try_into().ok()),
+        bitrate,
+        size,
+    }
+}
+
+/// yt-dlp counts in thousands of bits a second, with fractions.
+fn bitrate(format: &Value) -> u64 {
+    format["tbr"].as_f64().map_or(0, |k| (k * 1000.0) as u64)
+}
+
+fn headers(format: &Value) -> Vec<(String, String)> {
+    format["http_headers"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+        .collect()
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -375,6 +539,152 @@ mod tests {
             !asks_to_sign_in(b"WARNING: --cookies is deprecated\nERROR: [x] HTTP Error 404\n"),
             "only what made it fail counts"
         );
+    }
+
+    /// A format as yt-dlp lists it, with what `more` adds.
+    fn format(id: &str, vcodec: &str, acodec: &str, tbr: f64, more: Value) -> Value {
+        let mut f = json!({
+            "format_id": id,
+            "protocol": "https",
+            "url": format!("https://cdn.example/{id}"),
+            "vcodec": vcodec,
+            "acodec": acodec,
+            "tbr": tbr,
+            "ext": if vcodec == "none" { "m4a" } else { "mp4" },
+            "http_headers": { "Referer": "https://site.example/" },
+            "downloader_options": { "http_chunk_size": 10_485_760 },
+        });
+        let more = more.as_object().unwrap().clone();
+        f.as_object_mut().unwrap().extend(more);
+        f
+    }
+
+    fn picture(id: &str, codec: &str, height: u32, tbr: f64) -> Value {
+        format(id, codec, "none", tbr, json!({ "height": height }))
+    }
+
+    /// yt-dlp's answer when it picked two files.
+    fn two_files(formats: Vec<Value>) -> Value {
+        json!({ "requested_formats": [{}, {}], "duration": 100.0, "formats": formats })
+    }
+
+    #[test]
+    fn files_for_picture_and_sound_are_read_from_its_list() {
+        let mut storyboard = format("sb", "none", "none", 0.0, json!({ "height": 90 }));
+        storyboard["protocol"] = "mhtml".into();
+        let mut pieces = picture("pieces", "avc1.640028", 2160, 9000.0);
+        pieces["protocol"] = "http_dash_segments".into();
+        let mut locked = picture("locked", "avc1.640028", 1440, 6000.0);
+        locked["has_drm"] = true.into();
+        let mut hdr = picture("1080-hdr", "avc1.640028", 1080, 9000.0);
+        hdr["dynamic_range"] = "HDR10".into();
+        let info = two_files(vec![
+            storyboard,
+            format("a-low", "none", "mp4a.40.5", 48.0, json!({})),
+            format(
+                "a-aac",
+                "none",
+                "mp4a.40.2",
+                128.0,
+                json!({ "filesize": 1_600_000 }),
+            ),
+            format("a-opus", "none", "opus", 160.0, json!({})),
+            picture("360", "avc1.4d401e", 360, 400.0),
+            picture("1080-avc", "avc1.640028", 1080, 3000.0),
+            picture("1080-hevc", "hvc1.1.6", 1080, 1500.0),
+            picture("1080-av1", "av01.0.08M.08", 1080, 4000.0),
+            hdr,
+            locked,
+            pieces,
+        ]);
+        let offer = read_offer(&info).unwrap();
+        assert!(offer.whole.is_none());
+        let apart = offer.apart.unwrap();
+        let ids: Vec<_> = apart.pictures.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["360/0", "1080-avc/0"], "one a height, playable first");
+        let best = &apart.pictures[1];
+        assert_eq!(best.grade.bitrate, 3_000_000);
+        assert_eq!(best.grade.size, Some(37_500_000), "from 100 s of it");
+        assert_eq!(best.chunk, Some(10_485_760));
+        assert_eq!(
+            best.headers,
+            [("Referer".into(), "https://site.example/".into())]
+        );
+        assert_eq!(
+            apart.sound.id, "a-aac/1600000",
+            "AAC, though Opus is richer"
+        );
+        assert_eq!(apart.sound.ext, "m4a");
+    }
+
+    #[test]
+    fn the_sound_is_the_original_language_and_not_a_poor_one() {
+        let pick = |sounds: Vec<Value>| {
+            let mut formats = sounds;
+            formats.push(picture("p", "avc1", 720, 1000.0));
+            let offer = read_offer(&two_files(formats)).unwrap();
+            offer.apart.unwrap().sound.id
+        };
+        let lang = |l: &str, pref: i32| json!({ "language": l, "language_preference": pref });
+        // yt-dlp puts the original last.
+        let dubbed = format("dubbed", "none", "mp4a.40.2", 128.0, lang("en", -1));
+        let original = format("original", "none", "opus", 128.0, lang("ja", 10));
+        assert_eq!(pick(vec![dubbed, original]), "original/0");
+        let poor = format("poor", "none", "mp4a.40.5", 32.0, json!({}));
+        let good = format("good", "none", "opus", 160.0, json!({}));
+        assert_eq!(pick(vec![poor, good.clone()]), "good/0");
+        let fine = format("fine", "none", "mp4a.40.2", 192.0, json!({}));
+        let lossless = format("lossless", "none", "flac", 1400.0, json!({}));
+        assert_eq!(pick(vec![good, fine, lossless]), "fine/0");
+    }
+
+    #[test]
+    fn files_apart_are_offered_beside_a_whole_one_only_when_taller() {
+        let answer = |height: u32, protocol: &str| {
+            let mut info = two_files(vec![
+                format("a", "none", "mp4a.40.2", 128.0, json!({})),
+                picture("720", "avc1", 720, 1000.0),
+                picture("1080", "avc1", 1080, 3000.0),
+            ]);
+            let picked = info.as_object_mut().unwrap();
+            picked.remove("requested_formats");
+            let one = format("whole", "avc1", "mp4a", 500.0, json!({ "height": height }));
+            picked.extend(one.as_object().unwrap().clone());
+            info["protocol"] = protocol.into();
+            info["manifest_url"] = "https://cdn.example/master.m3u8".into();
+            read_offer(&info).unwrap()
+        };
+        let heights = |o: &Offer| {
+            let apart = o.apart.as_ref();
+            apart.map(|a| a.pictures.iter().filter_map(|p| p.grade.height).collect())
+        };
+        let low = answer(360, "https");
+        assert_eq!(heights(&low), Some(vec![720, 1080]));
+        let whole = low.whole.unwrap();
+        assert_eq!(whole.from.kind, MediaKind::File);
+        assert_eq!(whole.chunk, Some(10_485_760), "slowed down as well");
+        assert_eq!(heights(&answer(720, "https")), Some(vec![1080]));
+        let hls = answer(1080, "m3u8_native");
+        assert_eq!(heights(&hls), None, "HLS has it already");
+        let whole = hls.whole.unwrap().from;
+        assert_eq!(whole.kind, MediaKind::Hls);
+        assert_eq!(whole.url.path(), "/master.m3u8");
+    }
+
+    #[test]
+    fn a_video_in_no_form_reelgene_fetches_is_said_to_be_so() {
+        let mut only = picture("p", "avc1", 720, 1000.0);
+        only["protocol"] = "http_dash_segments".into();
+        let sound = format("a", "none", "mp4a.40.2", 128.0, json!({}));
+        assert!(read_offer(&two_files(vec![sound.clone(), only])).is_none());
+        // One format that is a stream of another kind.
+        let rtmp = json!({ "protocol": "rtmp", "url": "https://cdn.example/x" });
+        assert!(read_offer(&rtmp).is_none());
+        // A live one never ends.
+        let mut live = two_files(vec![sound, picture("p", "avc1", 720, 1000.0)]);
+        live["is_live"] = true.into();
+        assert!(read_offer(&live).is_none());
+        assert_eq!(nothing_usable().kind(), FailureKind::OtherFormat);
     }
 
     #[test]

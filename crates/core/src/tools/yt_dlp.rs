@@ -272,6 +272,7 @@ impl YtDlpTool {
             headers: &[],
             path: &part,
             validator: None,
+            chunk: None,
         };
         let fetched = http.download_to(job, cancel, &mut |_| {}).await;
         let sha = match fetched {

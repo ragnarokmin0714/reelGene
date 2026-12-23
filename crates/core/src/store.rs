@@ -62,7 +62,8 @@ impl EpisodeState {
     }
 }
 
-/// A playlist's segments, or the separate audio rendition's.
+/// An episode's picture, with its sound when they come together, or the
+/// sound that comes by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Track {
     Main,
@@ -113,6 +114,8 @@ pub struct EpisodeRecord {
     pub plan: Option<String>,
     /// ETag / Last-Modified of a single-file download in progress.
     pub validator: Option<String>,
+    /// The same of its sound, when that is a file of its own.
+    pub audio_validator: Option<String>,
     pub output: Option<PathBuf>,
     pub error: Option<Failure>,
 }
@@ -210,6 +213,9 @@ const MIGRATIONS: &[&str] = &[
 "#,
     r#"
     ALTER TABLE episode ADD COLUMN error_kind TEXT;
+"#,
+    r#"
+    ALTER TABLE episode ADD COLUMN audio_validator TEXT;
 "#,
 ];
 
@@ -385,7 +391,8 @@ impl Store {
     pub async fn finish(&self, ep: EpisodeId, output: PathBuf) -> Result<()> {
         self.call(move |conn| {
             conn.execute(
-                "UPDATE episode SET state = 'done', error = NULL, error_kind = NULL, output = ?2, validator = NULL
+                "UPDATE episode SET state = 'done', error = NULL, error_kind = NULL, output = ?2,
+                     validator = NULL, audio_validator = NULL
                  WHERE id = ?1",
                 params![ep.0, output.to_string_lossy()],
             )?;
@@ -438,12 +445,13 @@ impl Store {
         .await
     }
 
-    pub fn set_validator(&self, ep: EpisodeId, validator: Option<String>) {
+    pub fn set_validator(&self, ep: EpisodeId, track: Track, validator: Option<String>) {
         self.post(move |conn| {
-            conn.execute(
-                "UPDATE episode SET validator = ?2 WHERE id = ?1",
-                params![ep.0, validator],
-            )?;
+            let sql = match track {
+                Track::Main => "UPDATE episode SET validator = ?2 WHERE id = ?1",
+                Track::Audio => "UPDATE episode SET audio_validator = ?2 WHERE id = ?1",
+            };
+            conn.execute(sql, params![ep.0, validator])?;
             Ok(())
         });
     }
@@ -502,7 +510,8 @@ impl Store {
         self.call(move |conn| {
             conn.execute("DELETE FROM segment WHERE episode_id = ?1", params![ep.0])?;
             conn.execute(
-                "UPDATE episode SET plan = NULL, validator = NULL WHERE id = ?1",
+                "UPDATE episode SET plan = NULL, validator = NULL, audio_validator = NULL
+                 WHERE id = ?1",
                 params![ep.0],
             )?;
             Ok(())
@@ -644,7 +653,8 @@ fn load_job(conn: &Connection, id: i64) -> Result<Option<JobRecord>> {
 fn load_episodes(conn: &Connection, job: i64) -> Result<Vec<EpisodeRecord>> {
     let rows = conn
         .prepare(
-            "SELECT id, idx, title, hint, state, kind, plan, validator, output, error, error_kind
+            "SELECT id, idx, title, hint, state, kind, plan, validator, output, error, error_kind,
+                    audio_validator
              FROM episode WHERE job_id = ?1 ORDER BY idx",
         )?
         .query_map(params![job], |r| {
@@ -666,6 +676,7 @@ fn load_episodes(conn: &Connection, job: i64) -> Result<Vec<EpisodeRecord>> {
                     Some(detail) => Some(Failure::new(FailureKind::parse(r.get(10)?), detail)),
                     None => None,
                 },
+                audio_validator: r.get(11)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -841,7 +852,8 @@ mod tests {
             )
             .await
             .unwrap();
-        store.set_validator(eps[1].id, Some("\"etag\"".into()));
+        store.set_validator(eps[1].id, Track::Main, Some("\"etag\"".into()));
+        store.set_validator(eps[1].id, Track::Audio, Some("\"sound\"".into()));
         store
             .mark_segment(eps[1].id, Track::Main, 1, 1)
             .await
@@ -857,6 +869,7 @@ mod tests {
             Some("\"etag\""),
             "posted writes land in order"
         );
+        assert_eq!(loaded[1].audio_validator.as_deref(), Some("\"sound\""));
 
         let one = store.episode(eps[0].id).await.unwrap().unwrap();
         assert_eq!(one.state, EpisodeState::Failed);
@@ -873,6 +886,7 @@ mod tests {
             Some(PathBuf::from("/downloads/劇/02 第2集.mp4"))
         );
         assert_eq!(loaded[1].validator, None);
+        assert_eq!(loaded[1].audio_validator, None);
         assert!(
             store
                 .segments(eps[1].id, Track::Main)

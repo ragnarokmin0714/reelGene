@@ -15,7 +15,7 @@ use crate::http::{FileDownload, Transfer};
 use crate::mux;
 use crate::net;
 use crate::paths::{self, NameVars};
-use crate::resolver::{Ctx, MediaKind, Resolved, Resolver};
+use crate::resolver::{Ctx, MediaFile, MediaKind, Pick, Resolved, Resolver, Whole};
 use crate::store::{EpisodeId, EpisodeRecord, JobRecord, Track};
 use futures::StreamExt;
 use serde::Serialize;
@@ -29,7 +29,9 @@ use url::Url;
 /// crosses filesystems.
 const PARTS_DIR: &str = ".reelgene";
 
-/// How many times one attempt re-resolves after a signed URL expires.
+/// How many times one attempt re-resolves after a signed URL expires. Files
+/// that got further since start the count again: a film of hours outlives
+/// more links than this on a slow line.
 const MAX_REFRESH: u32 = 3;
 
 /// Room left free beyond an episode's estimated size: the queue database, the
@@ -79,13 +81,15 @@ pub(super) async fn run(
         plan: stored.plan,
         kind: stored.kind,
         validator: stored.validator,
+        audio_validator: stored.audio_validator,
+        furthest: 0,
+        refreshed: 0,
     };
-    let mut refreshed = 0;
     loop {
         w.status(Status::Resolving);
         // Every attempt starts from the recipe: yesterday's URL is dead.
-        let resolved = resolver
-            .resolve(
+        let offer = resolver
+            .offer(
                 &job.spec,
                 &ep.hint,
                 Ctx {
@@ -95,19 +99,32 @@ pub(super) async fn run(
                 },
             )
             .await?;
-        w.follow(&job.source, &resolved.url)?;
-        let result = match resolved.kind {
-            MediaKind::Hls => w.playlist(&resolved, resolver).await,
-            MediaKind::File => w.file(&resolved).await,
+        let result = match offer.pick(job.quality, sh.ffmpeg().is_some()) {
+            Some(Pick::Whole(whole)) => {
+                w.follow(&job.source, &whole.from.url)?;
+                match whole.from.kind {
+                    MediaKind::Hls => w.playlist(&whole.from, resolver).await,
+                    MediaKind::File => w.file(&whole).await,
+                }
+            }
+            Some(Pick::Apart { picture, sound }) => {
+                w.follow(&job.source, &picture.url)?;
+                w.follow(&job.source, &sound.url)?;
+                w.apart(&picture, &sound).await
+            }
+            None => return Err(Error::resolver(&job.resolver, "it offers no video")),
         };
         match result {
-            Err(e) if e.is_expired_url() && refreshed < MAX_REFRESH => {
-                refreshed += 1;
+            Err(e) if e.is_expired_url() && w.refreshed < MAX_REFRESH => {
+                w.refreshed += 1;
                 log::info!(
-                    "episode {}: {e}; resolving again ({refreshed}/{MAX_REFRESH})",
-                    ep.id.0
+                    "episode {}: {e}; resolving again ({}/{MAX_REFRESH})",
+                    ep.id.0,
+                    w.refreshed
                 );
-                w.notice(Notice::UrlExpired { attempt: refreshed });
+                w.notice(Notice::UrlExpired {
+                    attempt: w.refreshed,
+                });
             }
             other => return other,
         }
@@ -124,6 +141,38 @@ struct Worker<'a> {
     plan: Option<String>,
     kind: Option<MediaKind>,
     validator: Option<String>,
+    audio_validator: Option<String>,
+    /// The most bytes its files have had on disk in this attempt.
+    furthest: u64,
+    refreshed: u32,
+}
+
+/// One file of an episode: all of it, its picture or its sound.
+struct Part<'a> {
+    track: Track,
+    url: &'a Url,
+    headers: &'a [(String, String)],
+    path: PathBuf,
+    chunk: Option<u64>,
+}
+
+/// How far an episode's files are, all together.
+struct Files {
+    at: Vec<Transfer>,
+    meter: Meter,
+    /// The disk was checked, once every size was known.
+    sized: bool,
+    full: Option<Error>,
+}
+
+impl Files {
+    fn bytes(&self) -> u64 {
+        self.at.iter().map(|t| t.bytes).sum()
+    }
+
+    fn total(&self) -> Option<u64> {
+        self.at.iter().map(|t| t.total).sum()
+    }
 }
 
 /// What stored segment progress belongs to. Any difference after
@@ -619,93 +668,225 @@ impl Worker<'_> {
         Ok(output)
     }
 
-    async fn file(&mut self, r: &Resolved) -> Result<PathBuf> {
-        if self.kind != Some(MediaKind::File) {
-            self.sh
-                .store
-                .set_plan(self.ep.id, MediaKind::File, None)
-                .await?;
-            self.kind = Some(MediaKind::File);
-        }
-        tokio::fs::create_dir_all(&self.dir)
-            .await
-            .map_err(|e| Error::io(&self.dir, e))?;
+    async fn file(&mut self, whole: &Whole) -> Result<PathBuf> {
+        self.plan_files(None).await?;
+        let from = &whole.from;
         let part = self.dir.join("download.part");
-        self.status(Status::Downloading);
-
-        let mut meter = Meter::new();
-        let mut validator = self.validator.clone();
-        let (store, events) = (&self.sh.store, &self.sh.events);
-        let (job, episode) = (self.job.id, self.ep.id);
-        // The size is known once the server answers: stop there if it cannot fit.
-        let stop = self.cancel.child_token();
-        let (mut full, mut sized) = (None, false);
-        let this = &*self;
-        let mut on_progress = |t: &Transfer| {
-            if !sized && let Some(total) = t.total {
-                sized = true;
-                if let Err(e) = this.check_space(total.saturating_sub(t.bytes)) {
-                    full = Some(e);
-                    stop.cancel();
-                }
-            }
-            if t.validator != validator {
-                // Stored at once: a resume after a crash must know it.
-                validator.clone_from(&t.validator);
-                store.set_validator(episode, t.validator.clone());
-            }
-            if let Some(speed) = meter.tick(t.bytes) {
-                let _ = events.send(Event::Progress(Progress {
-                    job,
-                    episode,
-                    bytes: t.bytes,
-                    total: t.total,
-                    segments: None,
-                    speed,
-                }));
-            }
-        };
-        let download = FileDownload {
-            url: &r.url,
-            headers: &r.headers,
-            path: &part,
-            validator: self.validator.as_deref(),
-        };
-        let result = self
-            .sh
-            .http
-            .download_to(download, &stop, &mut on_progress)
-            .await;
-        self.validator = validator;
-        if let Some(e) = full {
-            return Err(e);
-        }
-        let done = result?;
-        if file_head_is_text(&part).await {
-            // Gone, so the next try starts clean instead of resuming the page.
-            let _ = tokio::fs::remove_file(&part).await;
-            self.sh.store.set_validator(self.ep.id, None);
-            self.validator = None;
-            log::warn!("{} sent text instead of media", net::redact(&r.url));
-            return Err(Error::NotMedia(net::redact(&r.url)));
-        }
-        self.sh.emit(Event::Progress(Progress {
-            job,
-            episode,
-            bytes: done.bytes,
-            total: done.total,
-            segments: None,
-            speed: meter.speed(),
-        }));
+        let parts = [Part {
+            track: Track::Main,
+            url: &from.url,
+            headers: &from.headers,
+            path: part.clone(),
+            chunk: whole.chunk,
+        }];
+        self.fetch_files(&parts, 0).await?;
         // A picture is named by what it is: its link may say nothing
         // (`…/image?id=7`) or something else.
         let ext = match picture_ext(&part).await {
             Some(ext) => ext.to_owned(),
-            None => file_ext(&r.url),
+            None => file_ext(&from.url),
         };
         let output = self.finish(&part, &ext).await?;
         remove_parts(&self.job.out_dir, self.ep.id).await;
         Ok(output)
+    }
+
+    /// Picture and sound as a file each: both downloaded, then joined.
+    async fn apart(&mut self, picture: &MediaFile, sound: &MediaFile) -> Result<PathBuf> {
+        let plan = serde_json::json!({ "picture": picture.id, "sound": sound.id });
+        self.plan_files(Some(plan.to_string())).await?;
+        let ext = |file: &MediaFile, other: &'static str| {
+            let known = FILE_EXTS.iter().find(|e| **e == file.ext);
+            known.copied().unwrap_or(other)
+        };
+        let part = |track: Track, file: &MediaFile, other| {
+            let name = format!("{}.{}", track.as_str(), ext(file, other));
+            self.dir.join(name)
+        };
+        let video = part(Track::Main, picture, "mp4");
+        let audio = part(Track::Audio, sound, "m4a");
+        let parts = [
+            (Track::Main, picture, &video),
+            (Track::Audio, sound, &audio),
+        ]
+        .map(|(track, file, path)| Part {
+            track,
+            url: &file.url,
+            headers: &file.headers,
+            path: path.clone(),
+            chunk: file.chunk,
+        });
+        // Joining writes all of it once more.
+        let copies = u64::from(self.sh.ffmpeg().is_some());
+        self.fetch_files(&parts, copies).await?;
+        self.status(Status::Assembling);
+        self.assemble(video, ext(picture, "mp4"), Some(audio), true)
+            .await
+    }
+
+    /// Note what the files on disk belong to; those of anything else go.
+    async fn plan_files(&mut self, plan: Option<String>) -> Result<()> {
+        let kind = Some(MediaKind::File);
+        if self.kind == kind && self.plan == plan {
+            return Ok(());
+        }
+        if self.kind.is_some() {
+            self.sh.store.clear_progress(self.ep.id).await?;
+            let _ = tokio::fs::remove_dir_all(&self.dir).await;
+            (self.validator, self.audio_validator) = (None, None);
+            log::warn!(
+                "episode {}: the site offers other files now; starting over",
+                self.ep.id.0
+            );
+            self.notice(Notice::Restarted);
+        }
+        self.sh
+            .store
+            .set_plan(self.ep.id, MediaKind::File, plan.clone())
+            .await?;
+        (self.kind, self.plan) = (kind, plan);
+        Ok(())
+    }
+
+    fn validator(&mut self, track: Track) -> &mut Option<String> {
+        match track {
+            Track::Main => &mut self.validator,
+            Track::Audio => &mut self.audio_validator,
+        }
+    }
+
+    /// Download an episode's files side by side, each resumed by the byte.
+    /// `copies`: how many times all of it is written again afterwards.
+    async fn fetch_files(&mut self, parts: &[Part<'_>], copies: u64) -> Result<()> {
+        tokio::fs::create_dir_all(&self.dir)
+            .await
+            .map_err(|e| Error::io(&self.dir, e))?;
+        self.status(Status::Downloading);
+        let mut at = Vec::new();
+        let mut stored = Vec::new();
+        for part in parts {
+            at.push(Transfer {
+                bytes: file_len(&part.path).await.unwrap_or(0),
+                ..Transfer::default()
+            });
+            stored.push(self.validator(part.track).clone());
+        }
+        let files = Files {
+            at,
+            meter: Meter::new(),
+            sized: false,
+            full: None,
+        };
+        self.furthest = self.furthest.max(files.bytes());
+        let files = Mutex::new(files);
+        // One that fails stops the other: it could not be used alone.
+        let stop = self.cancel.child_token();
+        let this = &*self;
+        let runs = parts
+            .iter()
+            .zip(stored)
+            .enumerate()
+            .map(|(i, (part, old))| {
+                let (files, stop) = (&files, &stop);
+                async move {
+                    let mut validator = old.clone();
+                    let mut on_progress = |t: &Transfer| {
+                        if t.validator != validator {
+                            // Stored at once: a resume after a crash must know it.
+                            validator.clone_from(&t.validator);
+                            let store = &this.sh.store;
+                            store.set_validator(this.ep.id, part.track, t.validator.clone());
+                        }
+                        let mut files = files.lock().unwrap_or_else(|e| e.into_inner());
+                        files.at[i].clone_from(t);
+                        this.files_moved(&mut files, copies, stop);
+                    };
+                    let download = FileDownload {
+                        url: part.url,
+                        headers: part.headers,
+                        path: &part.path,
+                        validator: old.as_deref(),
+                        chunk: part.chunk,
+                    };
+                    let http = &this.sh.http;
+                    let result = http.download_to(download, stop, &mut on_progress).await;
+                    if result.is_err() {
+                        stop.cancel();
+                    }
+                    (validator, result)
+                }
+            });
+        let results = futures::future::join_all(runs).await;
+
+        let mut error = None;
+        for (part, (validator, result)) in parts.iter().zip(results) {
+            *self.validator(part.track) = validator;
+            // One stopped by the other's failure says less than that one.
+            if let (Err(e), None | Some(Error::Cancelled)) = (result, &error) {
+                error = Some(e);
+            }
+        }
+        let files = files.into_inner().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = files.full {
+            return Err(e);
+        }
+        for part in parts {
+            if file_head_is_text(&part.path).await {
+                // Gone, so the next try starts clean instead of resuming the page.
+                let _ = tokio::fs::remove_file(&part.path).await;
+                self.sh.store.set_validator(self.ep.id, part.track, None);
+                *self.validator(part.track) = None;
+                let url = net::redact(part.url);
+                log::warn!("{url} sent text instead of media");
+                error = Some(Error::NotMedia(url));
+            }
+        }
+        match error {
+            Some(e @ Error::NotMedia(_)) => return Err(e),
+            Some(e) => {
+                if files.bytes() > self.furthest {
+                    self.furthest = files.bytes();
+                    self.refreshed = 0;
+                }
+                return Err(e);
+            }
+            None => {}
+        }
+        self.sh.emit(Event::Progress(Progress {
+            job: self.job.id,
+            episode: self.ep.id,
+            bytes: files.bytes(),
+            total: files.total(),
+            segments: None,
+            speed: files.meter.speed(),
+        }));
+        Ok(())
+    }
+
+    /// Some bytes of one of the files arrived.
+    fn files_moved(&self, files: &mut Files, copies: u64, stop: &CancellationToken) {
+        let (bytes, total) = (files.bytes(), files.total());
+        // The sizes are known once the servers answer: stop there if they
+        // cannot fit.
+        if !files.sized
+            && let Some(total) = total
+        {
+            files.sized = true;
+            if let Err(e) = self.check_space(total.saturating_sub(bytes) + copies * total) {
+                files.full = Some(e);
+                stop.cancel();
+            }
+        }
+        if let Some(speed) = files.meter.tick(bytes) {
+            self.sh.emit(Event::Progress(Progress {
+                job: self.job.id,
+                episode: self.ep.id,
+                bytes,
+                total,
+                segments: None,
+                speed,
+            }));
+        }
     }
 
     /// Move a finished file to its name from the naming template.
@@ -1031,7 +1212,8 @@ async fn remux_problem(
     } else {
         mux::mp4_streams(main).await
     };
-    if source.is_some_and(|s| s.video) && !made.video {
+    // With its sound apart, the main one is picture (a WebM's is not read).
+    if (audio.is_some() || source.is_some_and(|s| s.video)) && !made.video {
         return Some("ffmpeg's MP4 has no picture".into());
     }
     if (audio.is_some() || source.is_some_and(|s| s.audio)) && !made.audio {

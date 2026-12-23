@@ -8,6 +8,7 @@
 mod support;
 
 use cbc::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
+use reelgene_core::Error;
 use reelgene_core::crypto::iv_from_sequence;
 use reelgene_core::engine::{
     Command, Engine, EngineConfig, EpisodeId, Event, Notice, Status, Target,
@@ -16,10 +17,13 @@ use reelgene_core::failure::FailureKind;
 use reelgene_core::hls::Quality;
 use reelgene_core::http::HttpConfig;
 use reelgene_core::paths::DEFAULT_TEMPLATE;
-use reelgene_core::resolver::{EpisodeRef, ItemKind};
+use reelgene_core::resolver::{
+    Apart, Ctx, Discovered, EpisodeRef, Grade, ItemKind, MediaFile, MediaKind, Offer, Resolved,
+    Resolver, Whole,
+};
 use reelgene_core::store::NewJob;
 use reelgene_core::tools::{YtDlpConfig, YtDlpTool};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 #[cfg(unix)]
@@ -446,11 +450,16 @@ fn mp4_head() -> Vec<u8> {
     mvhd.extend(1000u32.to_be_bytes());
     mvhd.extend(2000u32.to_be_bytes());
     mvhd.resize(100, 0);
-    let mut hdlr = vec![0; 8];
-    hdlr.extend(b"vide");
-    hdlr.resize(25, 0);
-    let trak = b(b"trak", &b(b"mdia", &b(b"hdlr", &hdlr)));
-    let moov = b(b"moov", &[b(b"mvhd", &mvhd), trak].concat());
+    let trak = |handler: &[u8; 4]| {
+        let mut hdlr = vec![0; 8];
+        hdlr.extend(handler);
+        hdlr.resize(25, 0);
+        b(b"trak", &b(b"mdia", &b(b"hdlr", &hdlr)))
+    };
+    let moov = b(
+        b"moov",
+        &[b(b"mvhd", &mvhd), trak(b"vide"), trak(b"soun")].concat(),
+    );
     [
         b(b"ftyp", b"isom\0\0\x02\0isom"),
         moov,
@@ -950,6 +959,406 @@ async fn separate_audio_is_downloaded_and_kept_next_to_the_video_without_ffmpeg(
     let audio = output.with_extension("audio.ts");
     assert_eq!(std::fs::read_to_string(&audio).unwrap(), "audio0audio1");
     assert!(cdn.hits("/low.m3u8").is_empty(), "best quality was picked");
+}
+
+/// A site whose answer the test sets, and may change while it runs.
+#[derive(Clone, Default)]
+struct Site(std::sync::Arc<std::sync::Mutex<Offer>>);
+
+impl Site {
+    fn answer(&self, offer: Offer) {
+        *self.0.lock().unwrap() = offer;
+    }
+
+    fn registered(&self) -> impl FnOnce(&mut EngineConfig) + use<> {
+        let site = self.clone();
+        move |c| c.registry.add(Box::new(site))
+    }
+}
+
+#[async_trait::async_trait]
+impl Resolver for Site {
+    fn id(&self) -> &'static str {
+        "site"
+    }
+
+    fn matches(&self, url: &Url) -> bool {
+        url.path() == "/watch"
+    }
+
+    async fn discover(&self, _: &Url, _: Ctx<'_>) -> Result<Discovered, Error> {
+        Ok(Discovered {
+            title: "Clip".into(),
+            spec: json!({}),
+            episodes: vec![EpisodeRef {
+                index: 1,
+                title: "Clip".into(),
+                hint: json!({}),
+                kind: ItemKind::Video,
+            }],
+        })
+    }
+
+    async fn resolve(&self, _: &Value, _: &Value, _: Ctx<'_>) -> Result<Resolved, Error> {
+        unreachable!("the engine asks for the offer")
+    }
+
+    async fn offer(&self, _: &Value, _: &Value, _: Ctx<'_>) -> Result<Offer, Error> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
+
+const PICTURE: usize = 300_000;
+const SOUND: usize = 50_000;
+const CHUNK: u64 = 100_000;
+
+/// `/1080.mp4`, `/720.mp4` and `/sound.m4a` on the server, as files of
+/// their own; bytes that differ from each other.
+fn put_apart(cdn: &FakeCdn) -> Apart {
+    let file = |path: &str, height: Option<u32>, len: usize, salt: usize| {
+        let body: Vec<u8> = (0..len).map(|i| ((i + salt) % 251) as u8).collect();
+        cdn.serve(path, body);
+        MediaFile {
+            url: cdn.url(path),
+            headers: vec![("Referer".into(), "https://site.example/".into())],
+            id: path.to_owned(),
+            ext: path.rsplit_once('.').unwrap().1.to_owned(),
+            grade: Grade {
+                height,
+                bitrate: len as u64 * 8,
+                size: Some(len as u64),
+            },
+            chunk: Some(CHUNK),
+        }
+    };
+    Apart {
+        pictures: vec![
+            file("/720.mp4", Some(720), PICTURE / 2, 1),
+            file("/1080.mp4", Some(1080), PICTURE, 2),
+        ],
+        sound: file("/sound.m4a", None, SOUND, 3),
+    }
+}
+
+fn whole_file(url: Url, height: u32) -> Whole {
+    Whole {
+        from: Resolved {
+            url,
+            kind: MediaKind::File,
+            headers: Vec::new(),
+        },
+        grade: Grade {
+            height: Some(height),
+            ..Grade::default()
+        },
+        chunk: None,
+    }
+}
+
+fn only(apart: Apart) -> Offer {
+    Offer {
+        whole: None,
+        apart: Some(apart),
+    }
+}
+
+fn sent(cdn: &FakeCdn, path: &str) -> Vec<String> {
+    let hits = cdn.hits(path).into_iter();
+    hits.map(|h| h.range.unwrap_or_default()).collect()
+}
+
+async fn add_clip(h: &Harness, cdn: &FakeCdn, quality: Quality) -> EpisodeId {
+    let page = cdn.url("/watch");
+    let found = h.engine.discover(&page, None).await.unwrap();
+    let mut job = found.into_job(page, h.out());
+    job.quality = quality;
+    let id = h.engine.add(job).await.unwrap();
+    let jobs = h.engine.snapshot().await.unwrap();
+    jobs.into_iter().find(|j| j.id == id).unwrap().episodes[0].id
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn picture_and_sound_in_two_files_are_downloaded_and_joined() {
+    let cdn = FakeCdn::start().await;
+    let site = Site::default();
+    site.answer(only(put_apart(&cdn)));
+    let tools = scratch("apart-tools");
+    let ffmpeg = fake_ffmpeg(&tools, true).await;
+    let mut h = harness_with("apart", |c| {
+        c.ffmpeg = Some(ffmpeg);
+        site.registered()(c);
+    })
+    .await;
+    let ep = add_clip(&h, &cdn, Quality::Best).await;
+    let last = h
+        .until("both files", |e| {
+            matches!(e, Event::Progress(p) if p.episode == ep && p.bytes == (PICTURE + SOUND) as u64)
+        })
+        .await;
+    let Event::Progress(p) = last else {
+        unreachable!()
+    };
+    assert_eq!(p.total, Some((PICTURE + SOUND) as u64), "one size for both");
+    let output = h.done(ep).await;
+    assert_eq!(output, h.out().join("Clip.mp4"));
+    let picture = &cdn.hits("/1080.mp4")[0];
+    assert_eq!(picture.headers["referer"], "https://site.example/");
+    assert_eq!(
+        sent(&cdn, "/1080.mp4"),
+        [
+            "bytes=0-99999",
+            "bytes=100000-199999",
+            "bytes=200000-299999"
+        ]
+    );
+    assert_eq!(sent(&cdn, "/sound.m4a"), ["bytes=0-99999"]);
+    assert!(cdn.hits("/720.mp4").is_empty(), "the best was asked for");
+    assert!(!h.out().join(".reelgene").exists());
+
+    let ep = add_clip(&h, &cdn, Quality::Height(900)).await;
+    h.done(ep).await;
+    assert_eq!(cdn.hits("/720.mp4").len(), 2);
+    std::fs::remove_dir_all(&tools).ok();
+}
+
+#[tokio::test]
+async fn without_ffmpeg_a_whole_file_is_taken_else_the_sound_is_saved_beside() {
+    let cdn = FakeCdn::start().await;
+    cdn.serve("/360.mp4", vec![9u8; 1000]);
+    let site = Site::default();
+    let whole = || Some(whole_file(cdn.url("/360.mp4"), 360));
+    site.answer(Offer {
+        whole: whole(),
+        apart: Some(put_apart(&cdn)),
+    });
+    let mut h = harness_with("apart-no-ffmpeg", site.registered()).await;
+    let page = cdn.url("/watch");
+    let found = h.engine.discover(&page, None).await.unwrap();
+    let options = h.engine.qualities(&page, &found).await.unwrap();
+    assert!(options.is_empty(), "one file it can use: {options:?}");
+    let ep = add_clip(&h, &cdn, Quality::Best).await;
+    let output = h.done(ep).await;
+    assert_eq!(std::fs::read(&output).unwrap(), vec![9u8; 1000]);
+    assert!(cdn.hits("/1080.mp4").is_empty());
+
+    site.answer(only(put_apart(&cdn)));
+    let ep = add_clip(&h, &cdn, Quality::Best).await;
+    let notice = h
+        .until("a notice", |e| matches!(e, Event::Notice { .. }))
+        .await;
+    let Event::Notice {
+        notice: Notice::AudioSeparate { path, reason },
+        ..
+    } = notice
+    else {
+        panic!("expected the sound beside the video, got {notice:?}");
+    };
+    assert!(reason.contains("ffmpeg"), "{reason}");
+    let output = h.done(ep).await;
+    assert_eq!(output, h.out().join("Clip (2).mp4"));
+    assert_eq!(path, h.out().join("Clip (2).audio.m4a"));
+    assert_eq!(std::fs::read(&output).unwrap().len(), PICTURE);
+    assert_eq!(std::fs::read(&path).unwrap().len(), SOUND);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn files_apart_are_chosen_for_what_the_whole_one_lacks() {
+    let cdn = FakeCdn::start().await;
+    cdn.serve("/360.mp4", vec![9u8; 1000]);
+    let site = Site::default();
+    site.answer(Offer {
+        whole: Some(whole_file(cdn.url("/360.mp4"), 360)),
+        apart: Some(put_apart(&cdn)),
+    });
+    let tools = scratch("apart-choice-tools");
+    let ffmpeg = fake_ffmpeg(&tools, true).await;
+    let mut h = harness_with("apart-choice", |c| {
+        c.ffmpeg = Some(ffmpeg);
+        site.registered()(c);
+    })
+    .await;
+    let page = cdn.url("/watch");
+    let found = h.engine.discover(&page, None).await.unwrap();
+    let options = h.engine.qualities(&page, &found).await.unwrap();
+    let got: Vec<_> = options.iter().map(|o| (o.height, o.size)).collect();
+    let with_sound = |n: usize| Some((n + SOUND) as u64);
+    assert_eq!(
+        got,
+        [
+            (1080, with_sound(PICTURE)),
+            (720, with_sound(PICTURE / 2)),
+            (360, None)
+        ]
+    );
+    // What is told is what is downloaded, for every setting.
+    for (want, path) in [
+        (Quality::Best, "/1080.mp4"),
+        (Quality::Height(720), "/720.mp4"),
+        (Quality::Height(480), "/360.mp4"),
+        (Quality::Height(144), "/360.mp4"),
+        (Quality::Worst, "/360.mp4"),
+    ] {
+        let told = reelgene_core::engine::choose(&options, want).unwrap();
+        assert_eq!(path, format!("/{}.mp4", told.height), "{want:?}");
+        let before = cdn.hits(path).len();
+        let ep = add_clip(&h, &cdn, want).await;
+        h.done(ep).await;
+        assert!(cdn.hits(path).len() > before, "{want:?} takes {path}");
+    }
+    std::fs::remove_dir_all(&tools).ok();
+}
+
+#[tokio::test]
+async fn files_apart_go_on_where_they_were_after_a_pause_and_a_restart() {
+    let cdn = FakeCdn::start().await;
+    let site = Site::default();
+    site.answer(only(put_apart(&cdn)));
+    let stall = Fault::Stall(Duration::from_secs(60));
+    // Each stops in its own place: the picture in its third chunk, the
+    // sound partway through its only one.
+    let pass = || Fault::Cut(usize::MAX);
+    cdn.fail("/1080.mp4", [pass(), pass(), stall.clone()]);
+    cdn.fail("/sound.m4a", [Fault::Cut(20_000), stall]);
+    let mut h = harness_with("apart-resume", site.registered()).await;
+    let ep = add_clip(&h, &cdn, Quality::Best).await;
+    let wait = |path: &'static str, n: usize| {
+        let cdn = &cdn;
+        async move {
+            while cdn.hits(path).len() < n {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    wait("/1080.mp4", 3).await;
+    wait("/sound.m4a", 2).await;
+    h.engine.shutdown().await;
+
+    let mut again = config(&h.dir);
+    site.registered()(&mut again);
+    h.engine = Engine::start(again).await.unwrap();
+    h.events = h.engine.subscribe();
+    let output = h.done(ep).await;
+    let saved = std::fs::read(&output).unwrap();
+    assert!((0..PICTURE).all(|i| saved[i] == ((i + 2) % 251) as u8));
+    assert_eq!(saved.len(), PICTURE);
+    let ranges = sent(&cdn, "/1080.mp4");
+    assert_eq!(ranges[2..], ["bytes=200000-299999", "bytes=200000-299999"]);
+    let ranges = sent(&cdn, "/sound.m4a");
+    assert_eq!(ranges[1..], ["bytes=20000-119999", "bytes=20000-119999"]);
+    let checked = |path: &str| {
+        let hits = cdn.hits(path);
+        hits.last().unwrap().headers.contains_key("if-range")
+    };
+    assert!(checked("/1080.mp4") && checked("/sound.m4a"), "both ETags");
+}
+
+#[tokio::test]
+async fn links_that_keep_expiring_are_renewed_while_the_files_get_further() {
+    let cdn = FakeCdn::start().await;
+    let site = Site::default();
+    let mut apart = put_apart(&cdn);
+    for p in &mut apart.pictures {
+        p.chunk = Some(40_000); // eight of them
+    }
+    site.answer(only(apart));
+    let refused = || Fault::Status(403, None);
+    let pass = || Fault::Cut(usize::MAX);
+    // Six links that each last for one chunk.
+    let faults = (0..6).flat_map(|_| [pass(), refused()]);
+    cdn.fail("/1080.mp4", faults);
+    let mut h = harness_with("apart-expiry", site.registered()).await;
+    let ep = add_clip(&h, &cdn, Quality::Best).await;
+    let output = h.done(ep).await;
+    assert_eq!(std::fs::read(&output).unwrap().len(), PICTURE);
+
+    // One that never works still ends, whatever the other one does.
+    cdn.fail("/1080.mp4", (0..20).map(|_| refused()));
+    let before = cdn.hits("/1080.mp4").len();
+    let ep = add_clip(&h, &cdn, Quality::Best).await;
+    let error = h.failed(ep).await;
+    assert!(error.contains("403"), "{error}");
+    let tries = cdn.hits("/1080.mp4").len() - before;
+    assert!((4..=5).contains(&tries), "{tries} tries");
+}
+
+#[tokio::test]
+async fn another_encode_starts_over_instead_of_being_spliced() {
+    let cdn = FakeCdn::start().await;
+    let site = Site::default();
+    let first = put_apart(&cdn);
+    let mut second = first.clone();
+    second.pictures[1].id = "/1080.mp4 encoded again".into();
+    site.answer(only(first));
+    let stall = Fault::Stall(Duration::from_secs(60));
+    cdn.fail("/1080.mp4", [Fault::Cut(usize::MAX), stall]);
+    let mut h = harness_with("apart-changed", site.registered()).await;
+    let ep = add_clip(&h, &cdn, Quality::Best).await;
+    while cdn.hits("/1080.mp4").len() < 2 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    h.engine.send(Command::Pause(Target::All));
+    h.status("the pause", ep, |s| *s == Status::Paused).await;
+    site.answer(only(second));
+    h.engine.send(Command::Resume(Target::All));
+    h.until("the restart", |e| {
+        matches!(
+            e,
+            Event::Notice {
+                notice: Notice::Restarted,
+                ..
+            }
+        )
+    })
+    .await;
+    let output = h.done(ep).await;
+    assert_eq!(std::fs::read(&output).unwrap().len(), PICTURE);
+    let ranges = sent(&cdn, "/1080.mp4");
+    assert_eq!(ranges[2], "bytes=0-99999", "from the start: {ranges:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_disk_must_hold_both_files_and_the_joined_one() {
+    let cdn = FakeCdn::start().await;
+    let site = Site::default();
+    site.answer(only(put_apart(&cdn)));
+    let tools = scratch("apart-full-tools");
+    let ffmpeg = fake_ffmpeg(&tools, true).await;
+    // Room for both, and not for the MP4 made of them.
+    let headroom = 256 << 20;
+    let free = headroom + (PICTURE + SOUND) as u64 + 1000;
+    let mut h = harness_with("apart-full", |c| {
+        c.ffmpeg = Some(ffmpeg);
+        disk_with(free)(c);
+        site.registered()(c);
+    })
+    .await;
+    let ep = add_clip(&h, &cdn, Quality::Best).await;
+    let error = h.failed(ep).await;
+    assert!(error.contains("not enough disk space"), "{error}");
+    std::fs::remove_dir_all(&tools).ok();
+}
+
+#[tokio::test]
+async fn sound_on_the_local_network_is_refused_like_the_picture() {
+    let cdn = FakeCdn::start().await;
+    let site = Site::default();
+    let mut apart = put_apart(&cdn);
+    for p in &mut apart.pictures {
+        p.url = Url::parse("https://cdn.example/1080.mp4").unwrap();
+    }
+    site.answer(only(apart));
+    let mut h = harness_with("apart-ssrf", site.registered()).await;
+    let page = Url::parse("https://site.example/watch").unwrap();
+    let found = h.engine.discover(&page, None).await.unwrap();
+    let job = found.into_job(page, h.out());
+    h.engine.add(job).await.unwrap();
+    let ep = h.engine.snapshot().await.unwrap()[0].episodes[0].id;
+    let error = h.failed(ep).await;
+    assert!(error.contains("local network"), "{error}");
+    assert!(cdn.hits("/sound.m4a").is_empty());
 }
 
 #[tokio::test]

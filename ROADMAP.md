@@ -80,6 +80,10 @@ supply (a browser to test in, real samples, a site to try).
 
 ## Later
 
+- **DASH manifests whose picture and sound come in many small pieces**
+  (yt-dlp's `http_dash_segments`): said to be unsupported now. The pieces
+  are an init section and fragments, as in an fMP4 playlist, so the HLS path
+  could take them.
 - **A signed Firefox add-on.** Firefox runs the extension now, but only as
   a temporary add-on that it forgets on restart; release Firefox installs
   only add-ons Mozilla has signed. Unlisted signing on addons.mozilla.org

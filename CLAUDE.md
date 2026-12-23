@@ -84,8 +84,8 @@ tests/tray/run.sh     # the tray on real panels, in a container (needs podman)
 **Recipes, not URLs.** A job stores `resolver` + `spec` (+ each episode's
 `hint`), never a media URL: signed CDN URLs expire in minutes. `resolve()`
 runs before every attempt, every resume and every re-resolve after a
-401/403/410 (at most three per attempt). `discover()` runs once, when a link
-is added.
+401/403/410 (at most three per attempt; for files, three without progress).
+`discover()` runs once, when a link is added.
 
 **Fallbacks, in turn, for links the user adds that nobody claims**
 (`Registry::fallbacks`): first `resolver/page.rs`, the video the page names
@@ -121,10 +121,33 @@ page's video on a private address is refused, tested). Run with `--ignore-config
 downloads or `--exec`), the link after `--`, a timeout, capped output. It is
 asked for one file with picture and sound, else any HLS video *for its master
 playlist* (`manifest_url`): such masters list the sound as audio renditions,
-which the engine already fetches and joins. Never separate DASH files: a
-site with nothing else fails as `FailureKind::SeparateOnly`, said plainly.
+which the engine already fetches and joins. Files for picture and sound each
+are read from its list of formats (next entry). Only formats in fragments
+(`http_dash_segments`), RTMP and the like left: `FailureKind::OtherFormat`.
 The proxy in settings reaches it through the environment (`go_through`),
 not an argument, which everyone on the machine can read.
+
+**Picture and sound as two files** (Roger, 2026-12-23: how many large sites
+serve). The engine asks `Resolver::offer`, whose default wraps `resolve`, so
+other resolvers, the private branch's too, are unchanged. An `Offer` holds
+the whole video (one file or a playlist), the files apart, or both; a
+resolver lists files apart beside a whole one only for pictures *taller*
+than it. `Offer::pick` decides, once ffmpeg's presence is known: no ffmpeg
+takes the whole one, else the sound is saved beside (`AudioSeparate`), as
+for HLS. `Engine::qualities` lists by the same rule, so what is told is what
+is downloaded. yt-dlp's list gives one picture a height: SDR first, then
+H.264, VP9, AV1, HEVC (`plays`; about twice AV1's size, but it plays
+everywhere), then bitrate; the sound yt-dlp ranks best, as AAC when the same
+language has it at half the bitrate or 96 kbit/s. Both files download side by
+side (`Worker::fetch_files`, which a single file uses too), one progress and
+one disk check for the two plus the MP4; one failing stops the other. The
+plan is the two format ids and exact sizes, as each file's ETag is its own
+(`episode.audio_validator`, schema 6). `MediaFile::chunk` passes on yt-dlp's
+`http_chunk_size`: CDNs slow a request for a whole film to playing speed but
+not one for 10 MiB, so `download_to` asks range by range. Each range checks
+the link's signature again, so for files the three re-resolves count only
+those in a row without a new byte. Tried on a real site on 2026-12-23: killed
+once, stopped once, the MP4 equal by SHA-256 to one downloaded in one go.
 
 **Only an official yt-dlp runs** (`tools.rs`, `pgp.rs`). yt-dlp signs each
 release's `SHA2-256SUMS` with its OpenPGP key, built in as `yt-dlp.asc`. Before

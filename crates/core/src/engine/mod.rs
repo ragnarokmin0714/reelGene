@@ -23,7 +23,7 @@ use crate::http::{Http, HttpConfig};
 use crate::mux::Ffmpeg;
 use crate::net;
 use crate::paths;
-use crate::resolver::{Ctx, Discovered, Registry, Resolver};
+use crate::resolver::{Ctx, Discovered, MediaKind, Registry, Resolver};
 use crate::store::{EpisodeRecord, EpisodeState, JobRecord, NewJob, Store};
 use futures::FutureExt;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -115,7 +115,37 @@ pub fn choose(options: &[QualityOption], want: crate::hls::Quality) -> Option<&Q
     }
 }
 
+/// The qualities of a video whose picture and sound are files of their own.
+fn apart_options(apart: &crate::resolver::Apart) -> Vec<QualityOption> {
+    let sound = apart.sound.grade;
+    let mut options: Vec<_> = apart
+        .pictures
+        .iter()
+        .filter_map(|p| {
+            let option = QualityOption::of(&p.grade)?;
+            Some(QualityOption {
+                bitrate: option.bitrate + sound.bitrate,
+                size: option.size.zip(sound.size).map(|(p, s)| p + s),
+                ..option
+            })
+        })
+        .collect();
+    options.sort_by_key(|o| std::cmp::Reverse(o.height));
+    options
+}
+
 impl QualityOption {
+    /// `None` without a height, which is what a quality is told by.
+    fn of(grade: &crate::resolver::Grade) -> Option<Self> {
+        let height = grade.height?;
+        Some(Self {
+            quality: crate::hls::Quality::Height(height),
+            height,
+            bitrate: grade.bitrate,
+            size: grade.size,
+        })
+    }
+
     /// What to tell the user about a job that gets this one.
     pub fn note(&self) -> crate::store::QualityNote {
         crate::store::QualityNote {
@@ -532,7 +562,6 @@ impl Engine {
     /// `Quality::Height` then picks. Empty when there is nothing to choose:
     /// a single file, a playlist of one quality, or heights not given.
     pub async fn qualities(&self, source: &Url, found: &Discovery) -> Result<Vec<QualityOption>> {
-        use crate::hls::{self, Playlist, Quality};
         let r =
             self.shared.registry.get(&found.resolver).ok_or_else(|| {
                 Error::Invalid(format!("no resolver called {:?}", found.resolver))
@@ -547,13 +576,39 @@ impl Engine {
             cancel: &cancel,
             cookies: self.shared.cookies.as_ref(),
         };
-        let resolved = r.resolve(&found.found.spec, &ep.hint, cx).await?;
-        if resolved.kind != crate::resolver::MediaKind::Hls
-            || !net::may_follow(source, &resolved.url)
-        {
+        let offer = r.offer(&found.found.spec, &ep.hint, cx).await?;
+        // As the download will choose (`Offer::pick`).
+        let can_join = self.shared.ffmpeg().is_some();
+        let apart = offer.apart.filter(|_| can_join || offer.whole.is_none());
+        let mut options = apart.map(|a| apart_options(&a)).unwrap_or_default();
+        if let Some(whole) = offer.whole {
+            let more = match whole.from.kind {
+                MediaKind::Hls => self.variants(source, r, found, &whole.from).await?,
+                // A single file by itself leaves nothing to choose.
+                MediaKind::File if options.is_empty() => Vec::new(),
+                MediaKind::File => QualityOption::of(&whole.grade).into_iter().collect(),
+            };
+            // Best first, and every picture apart is taller than the whole.
+            options.extend(more);
+        }
+        Ok(options)
+    }
+
+    /// The qualities in a master playlist.
+    async fn variants(
+        &self,
+        source: &Url,
+        r: &dyn Resolver,
+        found: &Discovery,
+        resolved: &crate::resolver::Resolved,
+    ) -> Result<Vec<QualityOption>> {
+        use crate::hls::{self, Playlist, Quality};
+        if !net::may_follow(source, &resolved.url) {
             return Ok(Vec::new());
         }
-        let text = playlist_text(r, &found.found.spec, &resolved, http, &cancel).await?;
+        let http = &self.shared.http;
+        let cancel = CancellationToken::new();
+        let text = playlist_text(r, &found.found.spec, resolved, http, &cancel).await?;
         let Playlist::Master(master) = hls::parse(&text, &resolved.url)? else {
             return Ok(Vec::new());
         };

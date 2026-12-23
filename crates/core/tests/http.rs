@@ -206,6 +206,7 @@ async fn a_dropped_connection_resumes_from_the_last_byte() {
         headers: &[],
         path: &path,
         validator: None,
+        chunk: None,
     };
     let done = client
         .download_to(job, &CancellationToken::new(), &mut |t: &Transfer| {
@@ -237,6 +238,99 @@ async fn a_dropped_connection_resumes_from_the_last_byte() {
 }
 
 #[tokio::test]
+async fn a_file_is_fetched_in_chunks_and_resumed_between_and_inside_them() {
+    let cdn = FakeCdn::start().await;
+    let data = body(250_000);
+    cdn.serve("/v.mp4", data.clone());
+    // The second chunk breaks off partway.
+    cdn.fail("/v.mp4", [Fault::Cut(usize::MAX), Fault::Cut(30_000)]);
+    let path = dir().join("chunks.mp4.part");
+    let url = cdn.url("/v.mp4");
+    let job = FileDownload {
+        url: &url,
+        headers: &[],
+        path: &path,
+        validator: None,
+        chunk: Some(100_000),
+    };
+    let done = http()
+        .download_to(job, &CancellationToken::new(), &mut |t: &Transfer| {
+            assert_eq!(t.total, Some(250_000), "the whole size, from the start");
+        })
+        .await
+        .unwrap();
+    assert_eq!((done.bytes, done.total), (250_000, Some(250_000)));
+    assert!(
+        done.validator.is_some(),
+        "kept though the first answer was 206"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), data);
+    let hits = cdn.hits("/v.mp4");
+    let ranges: Vec<_> = hits.iter().map(|h| h.range.as_deref().unwrap()).collect();
+    assert_eq!(
+        ranges,
+        [
+            "bytes=0-99999",
+            "bytes=100000-199999",
+            "bytes=130000-229999",
+            "bytes=230000-329999"
+        ]
+    );
+    assert!(!hits[0].headers.contains_key("if-range"));
+    assert!(hits[1..].iter().all(|h| h.headers.contains_key("if-range")));
+
+    // A server that knows no ranges sends it whole at once.
+    cdn.set_ranges("/v.mp4", false);
+    let path = dir().join("whole.mp4.part");
+    let job = FileDownload { path: &path, ..job };
+    let before = cdn.hits("/v.mp4").len();
+    let done = http()
+        .download_to(job, &CancellationToken::new(), &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(done.bytes, 250_000);
+    assert_eq!(cdn.hits("/v.mp4").len(), before + 1);
+    assert_eq!(std::fs::read(&path).unwrap(), data);
+}
+
+#[tokio::test]
+async fn a_file_replaced_between_two_chunks_is_not_spliced() {
+    let cdn = FakeCdn::start().await;
+    let route = |body: Vec<u8>, etag: Option<&str>| support::Route {
+        body,
+        etag: etag.map(str::to_owned),
+        ranges: true,
+        faults: Default::default(),
+        signed_out: None,
+    };
+    for etag in [Some("\"one\""), None] {
+        cdn.route("/v.mp4", route(vec![1; 250_000], etag));
+        let new = body(260_000);
+        let path = dir().join(format!("replaced-{}.part", etag.is_some()));
+        let url = cdn.url("/v.mp4");
+        let job = FileDownload {
+            url: &url,
+            headers: &[],
+            path: &path,
+            validator: None,
+            chunk: Some(100_000),
+        };
+        let mut replaced = false;
+        http()
+            .download_to(job, &CancellationToken::new(), &mut |t: &Transfer| {
+                if t.bytes == 100_000 && !std::mem::replace(&mut replaced, true) {
+                    let etag = etag.map(|_| "\"two\"");
+                    cdn.route("/v.mp4", route(new.clone(), etag));
+                }
+            })
+            .await
+            .unwrap();
+        assert!(replaced);
+        assert_eq!(std::fs::read(&path).unwrap(), new, "etag: {etag:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_changed_remote_file_is_downloaded_whole_instead_of_spliced() {
     let cdn = FakeCdn::start().await;
     let new = body(5000);
@@ -248,6 +342,7 @@ async fn a_changed_remote_file_is_downloaded_whole_instead_of_spliced() {
         headers: &[],
         path: &path,
         validator: Some("\"old-etag\""),
+        chunk: None,
     };
     let done = http()
         .download_to(job, &CancellationToken::new(), &mut |_| {})
@@ -276,6 +371,7 @@ async fn an_already_complete_file_is_recognised() {
         headers: &[],
         path: &path,
         validator: None,
+        chunk: None,
     };
     let done = http()
         .download_to(job, &CancellationToken::new(), &mut |_| {})
@@ -303,6 +399,7 @@ async fn cancelling_stops_promptly_and_keeps_what_arrived() {
         headers: &[],
         path: &path,
         validator: None,
+        chunk: None,
     };
     let err = http()
         .download_to(job, &cancel, &mut |_| {})
@@ -349,6 +446,7 @@ async fn the_speed_limit_holds_and_can_be_lifted_mid_download() {
         headers: &[],
         path,
         validator: None,
+        chunk: None,
     };
 
     // 300 kB at 100 kB/s: about three seconds, and certainly not one.

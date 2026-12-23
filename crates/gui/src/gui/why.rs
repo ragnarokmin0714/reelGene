@@ -38,9 +38,7 @@ pub(super) fn en(kind: K) -> Option<&'static str> {
         K::CookiesRefused => {
             "The imported cookies do not sign in: they may have expired or be for another account. Export and import them again"
         }
-        K::SeparateOnly => {
-            "This site keeps picture and sound in separate files, which reelgene cannot join yet"
-        }
+        K::OtherFormat => "This site has the video only in a format reelgene cannot download yet",
         K::YtDlp => {
             "yt-dlp cannot read this video, most likely because the site changed: update yt-dlp in Settings → Tools, then try again"
         }
@@ -110,7 +108,7 @@ pub(super) fn zh_tw(kind: K) -> Option<&'static str> {
         }
         K::SignIn => "這部影片要登入才能看：到「設定 → 工具」匯入 cookies.txt，再試一次",
         K::CookiesRefused => "匯入的 cookie 登入不了：可能過期，或是別的帳號，請重新匯出再匯入",
-        K::SeparateOnly => "這個網站把畫面和聲音分成兩個檔案，reelgene 還不會合併這種影片",
+        K::OtherFormat => "這個網站只提供 reelgene 還不會下載的影片格式",
         K::YtDlp => "yt-dlp 讀不到這部影片，多半是網站改版：到「設定 → 工具」更新 yt-dlp，再試一次",
         K::Site => "讀不到這個網站的影片，可能是網站改版：更新 reelgene，或用瀏覽器擴充功能傳送",
         K::Unsupported => "reelgene 還不支援這種影片或檔案",

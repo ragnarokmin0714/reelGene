@@ -162,6 +162,7 @@ impl FfmpegFetch {
             headers: &[],
             path: &archive,
             validator: None,
+            chunk: None,
         };
         let fetched = match http.download_to(job, cancel, &mut |_| {}).await {
             Ok(_) => hash(&archive).await,

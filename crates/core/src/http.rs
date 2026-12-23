@@ -152,6 +152,9 @@ pub struct FileDownload<'a> {
     pub path: &'a Path,
     /// [`Transfer::validator`] from the session that started the file.
     pub validator: Option<&'a str>,
+    /// Ask for at most this many bytes at a time. Some CDNs slow a request
+    /// for a whole film down to playing speed, but not one for a piece.
+    pub chunk: Option<u64>,
 }
 
 /// The live state of a file download, passed to the progress callback after
@@ -296,7 +299,8 @@ impl Http {
                 .await;
             drop(permit);
             match result {
-                Ok(()) => {
+                Ok(More::Yes) => failures = 0,
+                Ok(More::No) => {
                     file.sync_all().await.map_err(io)?;
                     return Ok(state);
                 }
@@ -436,18 +440,22 @@ impl Http {
         state: &mut Transfer,
         cancel: &CancellationToken,
         progress: &mut (dyn FnMut(&Transfer) + Send),
-    ) -> Result<()> {
+    ) -> Result<More> {
         let io = |e| Error::io(job.path, e);
         let mut req = self
             .client
             .get(job.url.clone())
             .headers(header_map(job.headers)?)
             .header(header::ACCEPT_ENCODING, "identity");
-        if state.bytes > 0 {
-            req = req.header(header::RANGE, format!("bytes={}-", state.bytes));
-            if let Some(v) = &state.validator {
-                req = req.header(header::IF_RANGE, v.as_str());
-            }
+        let last = job.chunk.map(|n| state.bytes + n.max(1) - 1);
+        if state.bytes > 0 || last.is_some() {
+            let to = last.map(|n| n.to_string()).unwrap_or_default();
+            req = req.header(header::RANGE, format!("bytes={}-{to}", state.bytes));
+        }
+        if state.bytes > 0
+            && let Some(v) = &state.validator
+        {
+            req = req.header(header::IF_RANGE, v.as_str());
         }
         let mut resp = cancel
             .run_until_cancelled(req.send())
@@ -455,6 +463,8 @@ impl Http {
             .ok_or(Error::Cancelled)?
             .map_err(from_reqwest)?;
 
+        // Where this answer ends, and whether the file goes on after it.
+        let (end, more);
         match resp.status() {
             StatusCode::PARTIAL_CONTENT => {
                 let range = content_range(&resp);
@@ -464,7 +474,23 @@ impl Http {
                         "the server resumed at the wrong offset; starting over".into(),
                     ));
                 }
-                state.total = range.and_then(|c| c.total);
+                let total = range.and_then(|c| c.total);
+                if state.total.is_some() && total.is_some() && state.total != total {
+                    restart(file, state).await.map_err(io)?;
+                    return Err(Error::Network(
+                        "the remote file changed size partway; starting over".into(),
+                    ));
+                }
+                state.total = total;
+                if state.bytes == 0 {
+                    state.validator = validator_of(&resp);
+                }
+                end = range.and_then(|c| c.end).map(|last| last + 1).or(total);
+                more = match total {
+                    Some(total) => end.is_some_and(|end| end < total),
+                    // Not told: a chunk cut short is the last one.
+                    None => end.is_some() && end == last.map(|n| n + 1),
+                };
             }
             StatusCode::RANGE_NOT_SATISFIABLE if state.bytes > 0 => {
                 // Asked for bytes past the end: done, if the sizes agree.
@@ -472,7 +498,7 @@ impl Http {
                 if total == Some(state.bytes) {
                     state.total = total;
                     progress(state);
-                    return Ok(());
+                    return Ok(More::No);
                 }
                 restart(file, state).await.map_err(io)?;
                 return Err(Error::Network(
@@ -487,6 +513,7 @@ impl Http {
                 }
                 state.total = resp.content_length();
                 state.validator = validator_of(&resp);
+                (end, more) = (state.total, false);
             }
             s if s.is_success() => {
                 return Err(Error::Unsupported(format!(
@@ -494,7 +521,10 @@ impl Http {
                     s.as_u16()
                 )));
             }
-            _ => check_status(&resp)?,
+            _ => {
+                check_status(&resp)?;
+                (end, more) = (None, false);
+            }
         }
 
         file.seek(SeekFrom::Start(state.bytes)).await.map_err(io)?;
@@ -526,14 +556,21 @@ impl Http {
         // Whatever arrived is kept whatever happened: it is what a resume continues.
         out.flush().await.map_err(io)?;
         result?;
-        match state.total {
-            Some(total) if total != state.bytes => Err(Error::Network(format!(
-                "the connection closed at {} of {total} bytes",
+        match end {
+            Some(end) if end != state.bytes => Err(Error::Network(format!(
+                "the connection closed at {} of {end} bytes",
                 state.bytes
             ))),
-            _ => Ok(()),
+            _ if more => Ok(More::Yes),
+            _ => Ok(More::No),
         }
     }
+}
+
+/// Whether a file goes on after the part of it that was asked for.
+enum More {
+    Yes,
+    No,
 }
 
 async fn restart(file: &mut File, state: &mut Transfer) -> std::io::Result<()> {
@@ -682,6 +719,8 @@ fn from_reqwest(e: reqwest::Error) -> Error {
 struct ContentRange {
     /// `None` for the `bytes */N` form a 416 carries.
     start: Option<u64>,
+    /// The last byte, itself included.
+    end: Option<u64>,
     total: Option<u64>,
 }
 
@@ -699,18 +738,18 @@ fn parse_content_range(v: &str) -> Option<ContentRange> {
         "*" => None,
         t => Some(t.parse().ok()?),
     };
-    let start = match range.trim() {
-        "*" => None,
+    let (start, end) = match range.trim() {
+        "*" => (None, None),
         r => {
             let (a, b) = r.split_once('-')?;
             let (a, b): (u64, u64) = (a.parse().ok()?, b.parse().ok()?);
             if b < a {
                 return None;
             }
-            Some(a)
+            (Some(a), Some(b))
         }
     };
-    Some(ContentRange { start, total })
+    Some(ContentRange { start, end, total })
 }
 
 /// Delta-seconds or an IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`); a date
@@ -927,6 +966,7 @@ mod tests {
             parse_content_range("bytes 100-199/1000"),
             Some(ContentRange {
                 start: Some(100),
+                end: Some(199),
                 total: Some(1000)
             })
         );
@@ -934,6 +974,7 @@ mod tests {
             parse_content_range("bytes 0-99/*"),
             Some(ContentRange {
                 start: Some(0),
+                end: Some(99),
                 total: None
             })
         );
@@ -941,6 +982,7 @@ mod tests {
             parse_content_range("bytes */1000"),
             Some(ContentRange {
                 start: None,
+                end: None,
                 total: Some(1000)
             })
         );

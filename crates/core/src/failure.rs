@@ -41,8 +41,9 @@ pub enum FailureKind {
     SignIn,
     /// Asked to sign in even with the imported cookies.
     CookiesRefused,
-    /// Picture and sound only as files of their own.
-    SeparateOnly,
+    /// There is a video, but only in a form reelgene does not download (a
+    /// DASH manifest's pieces, RTMP).
+    OtherFormat,
     YtDlp,
     Site,
     Unsupported,
