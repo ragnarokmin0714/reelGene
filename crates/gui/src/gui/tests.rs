@@ -1564,6 +1564,37 @@ fn a_video_in_several_qualities_asks_which_and_can_take_two() {
 }
 
 #[test]
+fn taking_two_qualities_leaves_the_series_waiting_behind_it() {
+    let env = env("qualities-then-series");
+    let asking = Settings {
+        ask_quality: true,
+        ..english()
+    };
+    let mut h = window(&env, asking);
+    type_link(&mut h, &format!("{}/multi/master.m3u8", env.base));
+    until(&mut h, "the qualities", |h| {
+        h.query_by_label_contains("1080p · 5.0 Mbps · about")
+            .is_some()
+    });
+    // A series read meanwhile waits behind the window that is open.
+    h.state_mut()
+        .desktop
+        .read(Url::parse("https://series.test/show/1").unwrap());
+    until(&mut h, "the series waits", |h| {
+        h.state().gui.as_ref().is_some_and(|g| g.waiting.len() == 1)
+    });
+    h.get_by_label_contains("360p").click();
+    settle(&mut h);
+    h.get_by_label(&(EN.add_n)(2, reelgene_core::resolver::Items::Episodes))
+        .click();
+    settle(&mut h);
+    assert!(
+        h.state_mut().gui().dialog.is_some(),
+        "each quality added used to close a window, the series' with it"
+    );
+}
+
+#[test]
 fn removing_a_job_asks_first() {
     let env = env("remove");
     let url = Url::parse(&format!("{}/show/ep01/index.m3u8", env.base)).unwrap();

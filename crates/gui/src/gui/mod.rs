@@ -170,7 +170,9 @@ pub(crate) enum Action {
     Reveal(PathBuf),
     Open(Dialog),
     Close,
-    Add(Box<NewJob>),
+    /// Queue what the open window chose, one job a quality, and close it:
+    /// one action for all of them, as each close opens the next window waiting.
+    Add(Vec<NewJob>),
     /// Open a page no video was found on in the browser, and wait for it.
     OpenInBrowser(usize),
     DismissPage(usize),
@@ -673,8 +675,10 @@ impl Gui {
                 self.dialog = None;
                 self.next_pick();
             }
-            Action::Add(job) => {
-                self.desktop.add(*job);
+            Action::Add(jobs) => {
+                for job in jobs {
+                    self.desktop.add(job);
+                }
                 self.act(Action::Close);
             }
             Action::OpenRename(ep, output) => {
@@ -692,7 +696,7 @@ impl Gui {
             }
             Action::AddPasted(job, last) => {
                 self.last_paste = Some(last);
-                self.act(Action::Add(job));
+                self.act(Action::Add(vec![*job]));
             }
             Action::PasteCount(from_folder) => {
                 let mut new = self.settings.clone();
