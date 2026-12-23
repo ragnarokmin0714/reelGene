@@ -41,6 +41,11 @@ pub enum Error {
     #[error("storage: {0}")]
     Store(String),
 
+    /// The queue's file is not a database any more, or part of it cannot be
+    /// read: a disk error, or a write cut short by one.
+    #[error("the queue is damaged: {0}")]
+    StoreDamaged(String),
+
     #[error("{}", io_message(path, source))]
     Io {
         path: PathBuf,
@@ -135,7 +140,11 @@ impl Error {
 
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
-        Error::Store(e.to_string())
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        match e.sqlite_error_code() {
+            Some(DatabaseCorrupt | NotADatabase) => Error::StoreDamaged(e.to_string()),
+            _ => Error::Store(e.to_string()),
+        }
     }
 }
 

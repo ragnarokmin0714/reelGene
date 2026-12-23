@@ -210,6 +210,23 @@ fn a_failed_episode_exits_non_zero_and_resume_retries_it() {
 }
 
 #[test]
+fn a_damaged_queue_is_set_aside_and_reelgene_still_starts() {
+    let home = Home::new("damaged");
+    let queue = home.path().join("queue.db");
+    std::fs::write(&queue, "no database, but long enough to look like a file").unwrap();
+    let out = home.run(&["list"]);
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("queue.db.bad") && said.contains("not affected"),
+        "it says where the queue went: {said}"
+    );
+    assert!(home.path().join("queue.db.bad").exists());
+    let again = text(&home.run(&["list"]));
+    assert!(!again.contains("damaged"), "once is enough: {again}");
+}
+
+#[test]
 fn a_second_instance_is_refused_while_the_first_holds_the_folder() {
     let home = Home::new("lock");
     let lock: File = OpenOptions::new()

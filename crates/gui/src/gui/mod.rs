@@ -297,7 +297,7 @@ impl Gui {
         };
         gui.apply_motion();
         for w in stash.warnings {
-            gui.toast(w, true);
+            gui.toast_for(w, true, LONG_TOAST_SECS);
         }
         gui.next_pick();
         gui
@@ -1079,8 +1079,8 @@ pub fn run(rt: tokio::runtime::Runtime) -> ExitCode {
         Err(OpenError::Running(data_dir)) => return bring_forward(&rt, &data_dir),
         Err(e) => return error_window(&e.to_string()),
     };
-    let engine = match rt.block_on(app.engine(app.settings.autostart)) {
-        Ok(engine) => engine,
+    let (engine, damaged) = match rt.block_on(app.engine(app.settings.autostart)) {
+        Ok(started) => started,
         Err(e) => return error_window(&e),
     };
     let desktop = Desktop::start(
@@ -1092,7 +1092,7 @@ pub fn run(rt: tokio::runtime::Runtime) -> ExitCode {
         app.ffmpeg.clone(),
         app.ffmpeg_warning.clone(),
         app.yt_dlp.clone(),
-        app.warnings.clone(),
+        app.warnings.iter().cloned().chain(damaged).collect(),
         app.settings.autostart,
         true,
     );

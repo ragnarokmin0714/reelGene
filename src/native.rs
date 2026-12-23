@@ -305,7 +305,8 @@ async fn queue(links: Vec<Given>) -> Result<Answer, String> {
         Err(OpenError::Running(_)) => return hand_over(&Places::detect()?, links).await,
         Err(e) => return Err(e.into()),
     };
-    let engine = app.engine(false).await?;
+    // A damaged queue set aside is told in the log: stdout is the browser's.
+    let (engine, _) = app.engine(false).await?;
     let mut result = Ok(());
     for link in links {
         let args = AddArgs {

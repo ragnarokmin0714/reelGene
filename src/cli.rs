@@ -217,7 +217,10 @@ async fn dispatch(cmd: Cmd) -> Result<ExitCode, String> {
     for w in &app.warnings {
         eprintln!("warning: {w}");
     }
-    let engine = app.engine(false).await?;
+    let (engine, warning) = app.engine(false).await?;
+    if let Some(w) = warning {
+        eprintln!("warning: {w}");
+    }
     let working = matches!(cmd, Cmd::Get(_) | Cmd::Run { .. });
     let handed = working.then(|| take_handed(&app, &engine)).flatten();
     if working {

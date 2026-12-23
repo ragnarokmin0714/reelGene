@@ -4,12 +4,14 @@
 use crate::instance::{Instance, LockError};
 use crate::places::Places;
 use crate::settings::Settings;
+use reelgene_core::Error;
 use reelgene_core::engine::{Engine, EngineConfig};
 use reelgene_core::http::HttpConfig;
 use reelgene_core::mux::{self, Ffmpeg};
 use reelgene_core::pgp::PublicKey;
 use reelgene_core::resolver::Registry;
 use reelgene_core::resolver::ytdlp::{self, YtDlp};
+use reelgene_core::store::Store;
 use reelgene_core::tools::{self, FfmpegFetch, Seen, YtDlpConfig, YtDlpTool};
 use std::path::{Path, PathBuf};
 
@@ -123,11 +125,37 @@ impl App {
             .unwrap_or_else(|| self.places.downloads.clone())
     }
 
-    pub async fn engine(&self, autostart: bool) -> Result<Engine, String> {
-        let http = http_config(&self.settings)?;
-        let engine = Engine::start(EngineConfig {
+    /// The engine, and a warning for the user when the queue was damaged and
+    /// had to be set aside: reelgene that does not open at all, with nothing
+    /// but "file is not a database", leaves no way out.
+    pub async fn engine(&self, autostart: bool) -> Result<(Engine, Option<String>), String> {
+        let queue = self.places.queue_db();
+        let mut warning = None;
+        let engine = match Engine::start(self.engine_config(autostart)?).await {
+            Err(Error::StoreDamaged(why)) => {
+                let aside = Store::set_aside(&queue)
+                    .map_err(|e| format!("{} is damaged ({why}): {e}", queue.display()))?;
+                let text = format!(
+                    "the queue was damaged ({why}): it was moved to {}, and an empty one started. \
+                     Videos already downloaded are not affected",
+                    aside.display()
+                );
+                log::error!("{text}");
+                warning = Some(text);
+                Engine::start(self.engine_config(autostart)?).await
+            }
+            other => other,
+        };
+        let engine =
+            engine.map_err(|e| format!("cannot open the queue ({}): {e}", queue.display()))?;
+        crate::logging::follow(&engine);
+        Ok((engine, warning))
+    }
+
+    fn engine_config(&self, autostart: bool) -> Result<EngineConfig, String> {
+        Ok(EngineConfig {
             db_path: Some(self.places.queue_db()),
-            http,
+            http: http_config(&self.settings)?,
             episodes: self.settings.episodes,
             segments: self.settings.segments,
             ffmpeg: self.ffmpeg.clone().filter(|_| self.settings.convert_mp4),
@@ -138,10 +166,6 @@ impl App {
             cookies: self.yt_dlp.config().cookies,
             ..EngineConfig::default()
         })
-        .await
-        .map_err(|e| e.to_string())?;
-        crate::logging::follow(&engine);
-        Ok(engine)
     }
 
     /// "ffmpeg 7.1", for status lines and the problem report.

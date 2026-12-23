@@ -225,6 +225,32 @@ impl Store {
         Self::start(Connection::open(path)?)
     }
 
+    /// Move a damaged database out of the way, with what SQLite keeps beside
+    /// it, and say where to. Not deleted: `sqlite3 <file> .recover` may still
+    /// get the links out of it.
+    pub fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
+        let with = |path: &Path, end: &str| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(end);
+            PathBuf::from(name)
+        };
+        let aside = crate::mux::unique_path(&with(path, ".bad"));
+        // Windows moves no open file, and the store that found the damage
+        // closes it on a thread of its own.
+        let mut tries = 0;
+        while let Err(e) = std::fs::rename(path, &aside) {
+            tries += 1;
+            if tries == 40 || e.kind() == std::io::ErrorKind::NotFound {
+                return Err(e);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        for end in ["-wal", "-shm"] {
+            let _ = std::fs::rename(with(path, end), with(&aside, end));
+        }
+        Ok(aside)
+    }
+
     /// For tests: the same schema, nothing on disk.
     pub fn open_in_memory() -> Result<Self> {
         Self::start(Connection::open_in_memory()?)
@@ -321,8 +347,13 @@ impl Store {
                 .collect::<rusqlite::Result<_>>()?;
             let mut out = Vec::with_capacity(ids.len());
             for id in ids {
-                if let Some(job) = load_job(conn, id)? {
-                    out.push((job, load_episodes(conn, id)?));
+                // One row that makes no sense must not keep the rest from
+                // opening. It stays in the file for a version that reads it.
+                match load_job(conn, id).and_then(|job| Ok((job, load_episodes(conn, id)?))) {
+                    Ok((Some(job), episodes)) => out.push((job, episodes)),
+                    Ok((None, _)) => {}
+                    Err(e @ Error::StoreDamaged(_)) => return Err(e),
+                    Err(e) => log::error!("job {id} cannot be read and is left out: {e}"),
                 }
             }
             Ok(out)
@@ -842,6 +873,47 @@ mod tests {
         store.remove_episode(eps[1].id).await.unwrap();
         assert!(store.load().await.unwrap().is_empty());
         store.remove_episode(eps[1].id).await.unwrap(); // already gone: fine
+    }
+
+    #[tokio::test]
+    async fn one_unreadable_job_does_not_take_the_others_with_it() {
+        let dir = std::env::temp_dir().join(format!("reelgene-store-row-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("queue.db");
+        let store = Store::open(&path).unwrap();
+        for n in 1..=2 {
+            store.add_job(new_job(n)).await.unwrap();
+        }
+        let conn = Connection::open(&path).unwrap();
+        conn.execute("UPDATE job SET source = 'no link' WHERE id = 1", [])
+            .unwrap();
+        let ids: Vec<i64> = store
+            .load()
+            .await
+            .unwrap()
+            .iter()
+            .map(|j| j.0.id.0)
+            .collect();
+        assert_eq!(ids, [2]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_damaged_queue_is_told_from_other_trouble_and_set_aside() {
+        let dir = std::env::temp_dir().join(format!("reelgene-store-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("queue.db");
+        for name in ["queue.db.bad", "queue.db (2).bad"] {
+            std::fs::write(&path, b"not a database, however long this text may get").unwrap();
+            let e = Store::open(&path).err().expect("must refuse");
+            assert!(matches!(e, Error::StoreDamaged(_)), "{e}");
+            let aside = Store::set_aside(&path).unwrap();
+            assert_eq!(aside, dir.join(name), "an earlier one is not overwritten");
+            assert!(aside.exists() && !path.exists());
+        }
+        drop(Store::open(&path).unwrap());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
