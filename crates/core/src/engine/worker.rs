@@ -606,6 +606,7 @@ impl Worker<'_> {
         }
         if let Some(audio) = audio {
             let ext = audio.extension().unwrap_or_default().to_string_lossy();
+            let _naming = self.sh.naming.lock().await;
             let path = mux::unique_path(&output.with_extension(format!("audio.{ext}")));
             tokio::fs::rename(&audio, &path)
                 .await
@@ -725,6 +726,10 @@ impl Worker<'_> {
                 .await
                 .map_err(|e| Error::io(dir, e))?;
         }
+        // Held from finding a free name to the file being there: two videos
+        // of one name ending together found the same one free, and the second
+        // replaced the first.
+        let _naming = self.sh.naming.lock().await;
         if self.job.replace_existing && !target.is_dir() {
             // A rename replaces the file in one step, on Windows too, so
             // the old one stays whole until the new one takes its place.

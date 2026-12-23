@@ -361,6 +361,8 @@ struct Shared {
     ffmpeg: std::sync::Mutex<Option<Ffmpeg>>,
     free_space: FreeSpace,
     cookies: Option<crate::cookies::CookieJar>,
+    /// Held while a finished file takes its name (`mux::unique_path`).
+    naming: tokio::sync::Mutex<()>,
     events: broadcast::Sender<Event>,
 }
 
@@ -401,6 +403,7 @@ impl Engine {
             ffmpeg: std::sync::Mutex::new(cfg.ffmpeg),
             free_space: cfg.free_space,
             cookies: cfg.cookies,
+            naming: tokio::sync::Mutex::new(()),
             events,
         });
         let loaded = shared.store.load().await?;
@@ -880,6 +883,7 @@ impl Scheduler {
         }
         let target = output.with_file_name(file);
         if target != output {
+            let _naming = self.sh.naming.lock().await;
             rename_to_free(&output, &target).await?;
         }
         let job = slot.rec.job;

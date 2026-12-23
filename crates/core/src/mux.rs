@@ -298,6 +298,7 @@ fn mvhd_secs(body: &[u8]) -> Option<f64> {
 }
 
 /// `path`, or `path (2)`, `path (3)`… — the first that does not exist yet.
+/// Only a look: whoever saves under it holds `Shared::naming` meanwhile.
 pub fn unique_path(path: &Path) -> PathBuf {
     if !path.exists() {
         return path.to_path_buf();
@@ -307,7 +308,7 @@ pub fn unique_path(path: &Path) -> PathBuf {
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy()))
         .unwrap_or_default();
-    (2..1000)
+    (2u64..)
         .map(|n| path.with_file_name(format!("{stem} ({n}){ext}")))
         .find(|p| !p.exists())
         .unwrap_or_else(|| path.to_path_buf())

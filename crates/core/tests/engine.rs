@@ -309,6 +309,31 @@ async fn downloads_and_decrypts_a_whole_episode() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn videos_of_one_name_ending_together_all_stay() {
+    const AT_ONCE: usize = 6;
+    // Without the fix about two rounds in three lost one.
+    for round in 0..10 {
+        let cdn = FakeCdn::start().await;
+        let mut h = harness_with(&format!("one-name-{round}"), |c| c.episodes = AT_ONCE).await;
+        h.engine.send(Command::Stop);
+        for n in 0..AT_ONCE {
+            cdn.serve(&format!("/{n}/movie.mp4"), vec![n as u8 + 1; 2000]);
+            let url = cdn.url(&format!("/{n}/movie.mp4"));
+            h.add(&url, &url).await;
+        }
+        h.engine.send(Command::Start);
+        h.until("the batch to end", |e| matches!(e, Event::Idle { .. }))
+            .await;
+        let files = std::fs::read_dir(h.out().join("Test Drama")).unwrap();
+        let mut first: Vec<u8> = files
+            .map(|f| std::fs::read(f.unwrap().path()).unwrap()[0])
+            .collect();
+        first.sort_unstable();
+        assert_eq!(first, [1, 2, 3, 4, 5, 6], "round {round}");
+    }
+}
+
 #[tokio::test]
 async fn ts_is_kept_with_a_notice_when_there_is_no_ffmpeg() {
     let cdn = FakeCdn::start().await;
