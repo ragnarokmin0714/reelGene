@@ -230,6 +230,10 @@ impl CookieJar {
     /// path, secure ones only over https, none expired. `None` when there
     /// are none for it, or none can be read.
     pub fn header_for(&self, url: &url::Url, now: u64) -> Option<String> {
+        // Nothing imported is nothing to warn about.
+        if !self.has() {
+            return None;
+        }
         let text = match self.read() {
             Ok((text, _)) => text,
             Err(e) => {
