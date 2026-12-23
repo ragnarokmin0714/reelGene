@@ -5,9 +5,14 @@
 //! `spawn` returns `None`, which also means closing the window must quit
 //! rather than hide into a tray nobody can see. Windows uses `tray-icon`,
 //! which has to be created on the thread that runs the window's event loop.
+//!
+//! The menu says Start or Stop. On Linux it follows the queue by itself, also
+//! with no window open (Wayland); Windows' menu belongs to the window's
+//! thread, so there the window tells it (`set_running`).
 
 use crate::gui::text::Text;
 use std::sync::Arc;
+use tokio::sync::watch;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCmd {
@@ -37,7 +42,7 @@ mod other {
         pub fn spawn(
             _: &tokio::runtime::Handle,
             _: &'static Text,
-            _: bool,
+            _: watch::Receiver<bool>,
             _: Notify,
         ) -> Option<Self> {
             None
@@ -112,36 +117,31 @@ mod linux {
         }
     }
 
-    pub struct Tray {
-        handle: ksni::Handle<Item>,
-        rt: tokio::runtime::Handle,
-    }
+    pub struct Tray;
 
     impl Tray {
         pub fn spawn(
             rt: &tokio::runtime::Handle,
             text: &'static Text,
-            running: bool,
+            mut running: watch::Receiver<bool>,
             notify: Notify,
         ) -> Option<Self> {
             let item = Item {
                 text,
-                running,
+                running: *running.borrow_and_update(),
                 notify,
             };
             let handle = rt.block_on(item.spawn()).ok()?;
-            Some(Self {
-                handle,
-                rt: rt.clone(),
-            })
+            rt.spawn(async move {
+                while running.changed().await.is_ok() {
+                    let on = *running.borrow_and_update();
+                    handle.update(|t| t.running = on).await;
+                }
+            });
+            Some(Self)
         }
 
-        pub fn set_running(&self, running: bool) {
-            let handle = self.handle.clone();
-            self.rt.spawn(async move {
-                handle.update(|t| t.running = running).await;
-            });
-        }
+        pub fn set_running(&self, _: bool) {}
     }
 }
 
@@ -164,9 +164,10 @@ mod windows {
         pub fn spawn(
             _rt: &tokio::runtime::Handle,
             text: &'static Text,
-            running: bool,
+            running: watch::Receiver<bool>,
             notify: Notify,
         ) -> Option<Self> {
+            let running = *running.borrow();
             let show = MenuItem::new(text.show_window, true, None);
             let toggle = MenuItem::new(if running { text.stop } else { text.start }, true, None);
             let quit = MenuItem::new(text.quit, true, None);

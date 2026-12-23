@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -130,7 +131,7 @@ pub(crate) struct Desktop {
     /// Links kept while reelgene was closed (`to_name`) read this run, so
     /// reading the folder again opens no second window for one.
     kept_read: Mutex<HashSet<PathBuf>>,
-    running: AtomicBool,
+    running: watch::Sender<bool>,
     /// Outside the download hours, as the engine last said.
     held: AtomicBool,
     /// The window closed into the tray rather than for good.
@@ -193,7 +194,7 @@ impl Desktop {
             reading: AtomicUsize::new(0),
             awaiting: Mutex::default(),
             kept_read: Mutex::default(),
-            running: AtomicBool::new(running),
+            running: watch::Sender::new(running),
             held: AtomicBool::new(false),
             closed_to_tray: AtomicBool::new(false),
         });
@@ -509,7 +510,12 @@ impl Desktop {
     }
 
     pub fn running(&self) -> bool {
-        self.running.load(Ordering::Relaxed)
+        *self.running.borrow()
+    }
+
+    /// For the tray's menu, which has to know with no window open as well.
+    pub fn watch_running(&self) -> watch::Receiver<bool> {
+        self.running.subscribe()
     }
 
     /// Links being read right now.
@@ -870,7 +876,9 @@ fn listen(me: &Arc<Desktop>) {
             };
             let Some(me) = weak.upgrade() else { break };
             match event {
-                Event::Running(on) => me.running.store(on, Ordering::Relaxed),
+                Event::Running(on) => {
+                    me.running.send_replace(on);
+                }
                 Event::Held(on) => me.held.store(on, Ordering::Relaxed),
                 _ => {}
             }

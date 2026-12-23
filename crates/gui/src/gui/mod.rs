@@ -1105,7 +1105,7 @@ pub fn run(rt: tokio::runtime::Runtime) -> ExitCode {
     let tray = Tray::spawn(
         rt.handle(),
         t,
-        app.settings.autostart,
+        desktop.watch_running(),
         desktop.tray_sender(),
     )
     .map(Rc::new);

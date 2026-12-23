@@ -1706,16 +1706,20 @@ fn with_no_window_the_tray_starts_the_queue_and_brings_the_window_back() {
     let env = env("tray");
     let d = desktop(&env, english(), false);
     let tray = d.tray_sender();
-    tray(TrayCmd::Start);
-    tray(TrayCmd::Show);
-    assert!(d.wait_for_tray(), "Show asks for a window");
-    for _ in 0..300 {
-        if d.running() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    // What the menu follows: with no window, nothing else tells it.
+    let mut menu = d.watch_running();
+    for (cmd, runs) in [(TrayCmd::Start, true), (TrayCmd::Stop, false)] {
+        tray(cmd);
+        tray(TrayCmd::Show);
+        assert!(d.wait_for_tray(), "Show asks for a window");
+        d.rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), menu.wait_for(|on| *on == runs))
+                .await
+                .unwrap_or_else(|_| panic!("{cmd:?} did not reach the menu"))
+                .unwrap();
+        });
+        assert_eq!(d.running(), runs, "{cmd:?} reached the engine");
     }
-    assert!(d.running(), "Start reached the engine");
     tray(TrayCmd::Quit);
     assert!(!d.wait_for_tray(), "Quit ends the program");
 }
