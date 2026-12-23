@@ -15,7 +15,7 @@
 use super::{Ctx, Discovered, EpisodeRef, ItemKind, MediaKind, Resolved, Resolver};
 use crate::cookies;
 use crate::error::{Error, Result};
-use crate::http::Http;
+use crate::http::{Http, Proxy};
 use crate::net;
 use crate::tools::YtDlpTool;
 use async_trait::async_trait;
@@ -59,7 +59,10 @@ impl YtDlp {
         cancel: &CancellationToken,
     ) -> Result<Value> {
         let path = &self.tool.ready(http, cancel).await?;
-        let why = match self.run_once(path, args, url, None, cancel).await? {
+        let why = match self
+            .run_once(path, args, url, None, http.proxy(), cancel)
+            .await?
+        {
             Ok(info) => return Ok(info),
             Err(Failed::Other(e)) => return Err(e),
             Err(Failed::SignIn(why)) => why,
@@ -81,7 +84,7 @@ impl YtDlp {
         };
         log::info!("yt-dlp asked to sign in; trying again with the imported cookies");
         let outcome = self
-            .run_once(path, args, url, Some(lent.path()), cancel)
+            .run_once(path, args, url, Some(lent.path()), http.proxy(), cancel)
             .await;
         let back = jar.clone();
         let _ = tokio::task::spawn_blocking(move || back.give_back(lent, cookies::now())).await;
@@ -106,6 +109,7 @@ impl YtDlp {
         args: &[&str],
         url: &Url,
         cookies: Option<&Path>,
+        proxy: &Proxy,
         cancel: &CancellationToken,
     ) -> Result<std::result::Result<Value, Failed>> {
         let mut cmd = crate::mux::command(path);
@@ -114,6 +118,7 @@ impl YtDlp {
         if let Some(file) = cookies {
             cmd.arg("--cookies").arg(file);
         }
+        go_through(&mut cmd, proxy);
         cmd.arg("--")
             .arg(url.as_str())
             .stdout(Stdio::piped())
@@ -145,6 +150,28 @@ impl YtDlp {
                 format!("an answer that is not JSON: {e}"),
             ))
         }))
+    }
+}
+
+/// Send yt-dlp out the way reelgene goes itself: asked directly, the site
+/// saw the address a proxy was set to hide, and links it bound to that
+/// address were refused to the download, which does use the proxy. Given in
+/// the environment, which only this user can read, not as an argument, which
+/// everyone on the machine can: it may hold a password.
+fn go_through(cmd: &mut tokio::process::Command, proxy: &Proxy) {
+    match proxy {
+        // yt-dlp finds the system's by itself, as reelgene's client does.
+        Proxy::System => {}
+        Proxy::Direct => {
+            cmd.args(["--proxy", ""]);
+        }
+        Proxy::Via(url) => {
+            for name in ["http_proxy", "https_proxy", "all_proxy"] {
+                cmd.env_remove(name.to_uppercase()).env(name, url.as_str());
+            }
+            // Exceptions are the system proxy's, which this one replaces.
+            cmd.env_remove("NO_PROXY").env_remove("no_proxy");
+        }
     }
 }
 

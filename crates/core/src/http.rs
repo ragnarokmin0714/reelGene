@@ -197,6 +197,11 @@ impl Http {
         })
     }
 
+    /// Which way its requests go out, for programs that make their own.
+    pub fn proxy(&self) -> &Proxy {
+        &self.cfg.proxy
+    }
+
     /// Bytes per second over all transfers; 0 lifts the limit. Takes effect
     /// with the next chunk of every transfer already running.
     pub fn set_speed_limit(&self, bytes_per_sec: u64) {

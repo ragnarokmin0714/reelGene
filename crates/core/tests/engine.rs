@@ -1239,6 +1239,7 @@ fn fake_ytdlp(dir: &Path, media: &Url) -> PathBuf {
     let script = format!(
         r#"#!/bin/sh
 printf '%s\n' "$*" >> '{log}'
+printf '%s %s\n' "$http_proxy" "$https_proxy" >> '{log}.proxy'
 for a; do url=$a; done
 case "$url" in *drm*) echo 'ERROR: [x] This video is DRM protected' >&2; exit 1;; esac
 case "$url" in *agegate*)
@@ -1343,6 +1344,38 @@ fn official_ytdlp(cdn: &FakeCdn, dir: &Path, media: &Url) -> YtDlpTool {
         1_000,
     );
     release_tool(cdn, &key, dir, Some(path))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn yt_dlp_goes_out_the_way_the_settings_say() {
+    use reelgene_core::http::Proxy;
+    let cdn = FakeCdn::start().await;
+    let page = Url::parse("https://site.example/clip").unwrap();
+    for (name, proxy) in [("via", "http://me:secret@127.0.0.1:9"), ("direct", "none")] {
+        let dir = scratch(&format!("ytdlp-{name}"));
+        let path = fake_ytdlp(&dir, &cdn.url("/clip.mp4"));
+        let mut tool = YtDlpConfig::new(Some(path), dir.clone(), dir.join("record.json"));
+        tool.allow_unofficial = true;
+        let h = harness_with(&format!("ytdlp-proxy-{name}"), |cfg| {
+            cfg.http.proxy = proxy.parse::<Proxy>().unwrap();
+            with_ytdlp(YtDlpTool::new(tool))(cfg);
+        })
+        .await;
+        h.engine.discover(&page, Some("yt-dlp")).await.unwrap();
+        let args = std::fs::read_to_string(dir.join("args.log")).unwrap();
+        let used = std::fs::read_to_string(dir.join("args.log.proxy")).unwrap();
+        if name == "via" {
+            assert_eq!(used.trim(), format!("{proxy}/ {proxy}/"));
+            assert!(
+                !args.contains("secret"),
+                "arguments are for all to see: {args}"
+            );
+        } else {
+            assert!(args.contains("--proxy  --"), "an empty one is none: {args}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 
 #[cfg(unix)]
