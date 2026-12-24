@@ -98,6 +98,11 @@ Without a tray, closing the window quits. Sounds play through `pw-play`,
 
 ## The window
 
+**Tutorial**, in the status bar and in the middle of an empty queue, opens a
+guide with pictures in the browser, in Traditional Chinese: one page built
+into the program ([`docs/tutorial.html`](docs/tutorial.html); download it to
+read it without reelgene), which needs no network.
+
 Run `reelgene` with no arguments. Paste a link in the box at the top — Ctrl+V,
 the **Paste link** button (which reads it at once), or the box's right-click
 menu — or just copy one anywhere, and it is read and queued; a series opens

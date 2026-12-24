@@ -1049,6 +1049,55 @@ fn the_toolbar_fits_and_names_the_settings_where_it_can() {
     }
 }
 
+static TUTORIALS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn record_tutorial(url: &str) {
+    TUTORIALS.lock().unwrap().push(url.to_owned());
+}
+
+#[test]
+fn the_tutorial_is_written_out_and_opened_in_the_browser() {
+    let env = env("tutorial");
+    let mut h = window(&env, english());
+    h.state_mut().gui().open_url = record_tutorial;
+    settle(&mut h);
+    // An empty queue offers it in the middle, the status bar always.
+    let buttons = h.query_all_by_label(EN.tutorial).count();
+    assert_eq!(buttons, 2);
+    for nth in 0..buttons {
+        h.query_all_by_label(EN.tutorial).nth(nth).unwrap().click();
+        settle(&mut h);
+        let page = TUTORIALS.lock().unwrap().pop().expect("a page opened");
+        assert!(std::fs::read_to_string(&page).unwrap().contains("</html>"));
+        let _ = h.get_by_label(&(EN.tutorial_opened)(&page));
+        h.state_mut().gui().toasts.clear();
+        settle(&mut h);
+    }
+}
+
+#[test]
+fn the_status_bar_offers_the_tutorial_only_where_it_fits() {
+    // The other one is in the middle of the empty queue.
+    for (width, buttons) in [(480.0, 1), (900.0, 2)] {
+        let env = env("status-bar");
+        let builder = Harness::builder().with_size([width, 480.0]);
+        let mut h = open_with(builder, desktop(&env, english(), false));
+        settle(&mut h);
+        let mut offered: Vec<_> = h
+            .query_all_by_label(EN.tutorial)
+            .map(|n| n.rect())
+            .collect();
+        assert_eq!(offered.len(), buttons, "at {width}");
+        offered.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        let counts = h.get_by_label_contains("downloading ·").rect();
+        let ffmpeg = h.get_by_label(EN.no_ffmpeg).rect();
+        assert!(counts.right() < ffmpeg.left(), "at {width}");
+        if let [_, bar] = offered[..] {
+            assert!(counts.right() < bar.left() && bar.right() < ffmpeg.left());
+        }
+    }
+}
+
 #[test]
 fn the_toolbar_switches_the_theme_and_remembers_it() {
     let env = env("theme");

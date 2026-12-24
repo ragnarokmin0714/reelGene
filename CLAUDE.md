@@ -691,6 +691,14 @@ The typeface is Inter (Regular and SemiBold, `assets/fonts/`): egui ships one
 light weight, and without bold there is no hierarchy. Font licences are in
 `assets/licenses/`, printed by `reelgene licenses` and attached to releases.
 
+**The tutorial** (`docs/tutorial.html`, `tutorial.rs`; Roger, 2026-12-24) is
+one file with its pictures inside as WebP, built into the program because
+Windows users get the executable alone, and written out when asked for. A
+picture that shows a changed screen has to be taken again; a test keeps the
+page free of anything fetched and of links that lead nowhere. It goes to the
+data folder, or the download folder where that one is hidden (Linux): a snap
+browser may not read `~/.local`.
+
 **Seeing the window on a machine without a display.**
 `cargo test -p reelgene-gui --features screenshots -- --ignored screens`
 renders the main states (empty, queue in both themes and both languages,
@@ -771,6 +779,7 @@ src/                    package `reelgene`: the executable
   native.rs             started by a browser: the extension's native host
 extension/              the browser extension (MV3), built into the program
   sniff.js              what counts as a video link (node --test: test/)
+docs/tutorial.html      the tutorial, built into the window
 tests/cli.rs            the real binary against a local server
 tests/tray/             the real binary's tray, on two desktops in a container
 crates/core/            package `reelgene-core`: the engine, no UI
@@ -799,7 +808,7 @@ crates/app/             package `reelgene-app`: what the front ends share, no UI
 crates/gui/             package `reelgene-gui`: the window; the only one that knows egui
   src/gui/              mod (Gui, run), desktop, model, view, dialogs, text,
                         why (failures in words), theme, widgets, tests
-  src/tray.rs sound.rs notify.rs clipboard.rs icon.rs
+  src/tray.rs sound.rs notify.rs clipboard.rs icon.rs tutorial.rs
   assets/               Inter fonts; font licences
 ```
 

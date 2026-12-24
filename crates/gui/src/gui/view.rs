@@ -220,7 +220,7 @@ fn body(g: &Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
                 ui.add_space(12.0);
             }
             if g.model.jobs.is_empty() {
-                empty(g, ui, p);
+                empty(g, ui, p, actions);
                 return;
             }
             let now = ui.input(|i| i.time);
@@ -231,7 +231,7 @@ fn body(g: &Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
         });
 }
 
-fn empty(g: &Gui, ui: &mut egui::Ui, p: &Palette) {
+fn empty(g: &Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
     let t = g.t;
     let space = ui.available_height();
     ui.vertical_centered(|ui| {
@@ -248,6 +248,10 @@ fn empty(g: &Gui, ui: &mut egui::Ui, p: &Palette) {
         );
         ui.add_space(2.0);
         ui.label(RichText::new(t.empty).color(p.weak));
+        ui.add_space(12.0);
+        if widgets::button(ui, Kind::Secondary, Some(Icon::Info), t.tutorial).clicked() {
+            actions.push(Action::Tutorial);
+        }
         if g.settings.clipboard {
             ui.add_space(12.0);
             widgets::badge(ui, t.watching, p.accent);
@@ -697,6 +701,12 @@ fn status_bar(g: &Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>
                     && let Some([from, to]) = g.settings.schedule
                 {
                     widgets::badge(ui, &(t.held)(from, to), p.accent);
+                }
+                // The counts say more than this when there is no room for both.
+                if ui.available_width() >= widgets::badge_width(ui, t.tutorial)
+                    && widgets::badge_button(ui, t.tutorial, p.accent).clicked()
+                {
+                    actions.push(Action::Tutorial);
                 }
             });
         });

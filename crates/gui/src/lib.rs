@@ -8,6 +8,7 @@ mod icon;
 mod notify;
 mod sound;
 mod tray;
+mod tutorial;
 
 pub use gui::run;
 

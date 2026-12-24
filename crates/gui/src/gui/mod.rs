@@ -195,6 +195,8 @@ pub(crate) enum Action {
     /// Open the system's folder or file dialog for a field.
     Browse(dialogs::Field),
     Report,
+    /// The tutorial, in the browser.
+    Tutorial,
     /// The folder ffmpeg and yt-dlp go in, made if missing, in the file manager.
     OpenTools,
     /// Look for ffmpeg again, accepting a changed one in the tools folder.
@@ -723,6 +725,7 @@ impl Gui {
             }
             Action::Browse(field) => self.browse(field),
             Action::Report => self.report(),
+            Action::Tutorial => self.tutorial(),
             Action::OpenTools => {
                 let dir = self.tools_dir();
                 if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -877,6 +880,18 @@ impl Gui {
                 reelgene_app::platform::reveal(&path);
                 let msg = (self.t.report_saved)(&path.display().to_string());
                 self.toast(msg, false);
+            }
+            Err(e) => self.toast(e.to_string(), true),
+        }
+    }
+
+    /// Said with where the page is, for a system where no browser comes up.
+    fn tutorial(&mut self) {
+        match crate::tutorial::write(&self.desktop.places.data_dir, &self.download_dir()) {
+            Ok(page) => {
+                let page = page.display().to_string();
+                (self.open_url)(&page);
+                self.toast((self.t.tutorial_opened)(&page), false);
             }
             Err(e) => self.toast(e.to_string(), true),
         }
