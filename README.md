@@ -4,11 +4,11 @@ A portable video downloader for Windows and Linux. Copy a link and it shows
 up; pick episodes; the downloads survive closing the program, losing the
 network or leaving it overnight, and pick up where they stopped.
 
-> **Status: v0.1.0 preview.** Everything below is built and tested — 190
-> automated tests, including the window driven headless — but it has not yet
-> been used on a real Windows machine or looked at on a real screen. Treat it
-> as a preview until a release says otherwise. What comes next is in
-> [`ROADMAP.md`](ROADMAP.md).
+> **Status: v0.1.0, the first release.** About 400 automated tests run on
+> Windows and Linux for every change. The release candidates have been used
+> on a real Windows machine since November 2026; on Linux the program has run
+> on Xfce (X11) and sway (Wayland) in a container, not yet on GNOME or KDE.
+> What comes next is in [`ROADMAP.md`](ROADMAP.md).
 
 ## What it does
 

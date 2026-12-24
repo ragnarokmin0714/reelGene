@@ -30,14 +30,17 @@ adverts and previews left out.
 
 Release candidates (`v0.1.0-rc.N`) are published as pre-releases to try;
 `v0.1.0` follows once these pass:
-- the extension's **Download** working in Chrome on Windows: one report
-  (2026-11-29) of "Error when communicating with the native messaging
-  host"; the host now logs what it does and the release workflow starts
-  the shipped exe as Chrome does, so the next report says why;
-- a desktop's display scaling on Linux;
+- (done 2026-12-06, rc.27: the extension's **Download** in Chrome on
+  Windows, with reelgene closed too, which it then starts.)
+- (done 2026-12-24: a desktop's display scaling on Linux, 1x to 3x, on Xfce
+  under X11 and sway under Wayland, in a container:
+  `tests/desktop/run.sh`. One flaw is winit's: on X11, a scale changed
+  while the window is open makes it too large and draws it at the old scale
+  until reelgene is started again, and the size has to be set right by
+  hand.)
 - (done 2026-12-23: the tray on Linux, on Xfce's panel under X11 and on
-  waybar under Wayland, in a container: `tests/tray/run.sh`. Not on GNOME,
-  which needs an extension to show tray icons, nor on KDE.)
+  waybar under Wayland, in the same container. Not on GNOME, which needs an
+  extension to show tray icons, nor on KDE.)
 - (done since 2026-11-14: the Windows executable used on a real Windows
   machine, rc.12 to rc.20: the window, settings, downloads, ffmpeg
   imported, the extension set up.)

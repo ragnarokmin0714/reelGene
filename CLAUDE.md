@@ -26,15 +26,15 @@ for later is in `ROADMAP.md`.
   with the native messaging host" (2026-11-29) was the host manifest's
   verbatim `\\?\` path, which cmd.exe cannot start (found 2026-12-05 from
   an rc.22 report: registrations all "this program", no host lines ever);
-  fixed in rc.23, not yet confirmed on his machine.
+  fixed in rc.23 and seen to work on his machine with rc.27 (2026-12-06).
 - **The window is seen in pictures, not on a desktop.** The kittest
   screenshots (`--features screenshots`) and, on 2026-12-05, the real
   binary on a private Xvfb display (Mesa EGL, software GL) with Chinese
-  titles. The tray has run since 2026-12-23 in a container
-  (`tests/tray/run.sh`): Xfce's panel on X11, sway with waybar on Wayland,
-  with software drawing. Never seen: a person's own desktop (GNOME, KDE),
-  sounds, display scaling; nor a real mouse click on the icon, since the
-  test sends what the panel sends on one.
+  titles. The tray (since 2026-12-23) and display scales from 1x to 3x
+  (2026-12-24) run in a container (`tests/desktop/run.sh`): Xfce on X11,
+  sway with waybar on Wayland, with software drawing. Never seen: a
+  person's own desktop (GNOME, KDE), sounds; nor a real mouse click on the
+  icon, since the test sends what the panel sends on one.
 - The browser extension ran in a real Chromium 141 (Playwright's arm64
   build) on 2026-11-10: found an HLS playlist with its Referer, the popup
   sent it over Native Messaging, and `reelgene run` downloaded it from a CDN
@@ -56,7 +56,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings   # exactly what CI runs
 cargo fmt --all
 cargo deny check
-tests/tray/run.sh     # the tray on real panels, in a container (needs podman)
+tests/desktop/run.sh  # the tray and display scales, in a container (podman)
 ```
 
 ## Hard rules
@@ -319,7 +319,7 @@ That path is
 `browser::program_path`: canonical, so copies compare equal, but never the
 verbatim `\\?\C:\…` form `canonicalize` returns on Windows, which cmd.exe
 cannot start: up to rc.22 it took the pipes, failed, and Chrome said only
-the error above, with no host line in the log. `plain` keeps a path
+the error above, with no host line in the log. `platform::plain` keeps a path
 verbatim only where the plain form would name something else (past
 MAX_PATH, trailing dots or spaces, reserved names); an old registration
 naming this copy verbatim (`names_this`) is rewritten by `refresh`, not
@@ -588,6 +588,15 @@ problem report (`report.rs`) adds settings, the queue, the browser
 registrations with the native host's lines, and the last 400 log lines,
 with the home folder masked as `~`.
 
+**Verbatim paths on Windows.** `Places::detect` takes the `\\?\` off the
+program's own folder (`platform::plain_path`), from which a portable copy's
+data, tools and download folders come. Up to rc.29 it stayed on: Explorer
+opened Documents instead of the folder, Settings showed it, and paths are
+compared as text, so a tools folder among the downloads passed as elsewhere.
+Queues keep the paths of their time, so `reveal` puts them right too
+(`for_explorer`), and opens the nearest folder for a path too long for
+Explorer. Not seen on a real Windows yet.
+
 **Files.** Every name from a website goes through `paths::sanitize_component`
 (separators, control characters, Windows device names, trailing dots, a
 200-byte cap at a character boundary); the template renders component by
@@ -781,7 +790,7 @@ extension/              the browser extension (MV3), built into the program
   sniff.js              what counts as a video link (node --test: test/)
 docs/tutorial.html      the tutorial, built into the window
 tests/cli.rs            the real binary against a local server
-tests/tray/             the real binary's tray, on two desktops in a container
+tests/desktop/          the real binary's tray and scales, on two desktops
 crates/core/            package `reelgene-core`: the engine, no UI
   src/error.rs          one typed error; is_transient / is_expired_url
   src/failure.rs        its kind, for a front end to word
@@ -829,18 +838,33 @@ there. GUI tests use English strings (the test context has no CJK fonts; the
 one Chinese test allows missing glyphs) and must give every input widget an
 accessible name, which kittest checks.
 
-**The tray** (`tests/tray/`) needs a panel that shows tray icons, which
-neither CI's tests nor Xvfb alone have, so it runs by hand: after touching
-`tray.rs`, `run`'s window loop, closing, or upgrading eframe or ksni.
-`run.sh` starts the program in a rootless podman container and `inside.py`
-drives it over D-Bus: the icon drawn, closing to the tray and back, a second
+**On a desktop** (`tests/desktop/`): the tray needs a panel that shows tray
+icons and the window a display that can be scaled, which neither CI's tests
+nor Xvfb alone have, so it runs by hand: after touching `tray.rs`, `run`'s
+window loop, closing, or upgrading eframe or ksni. `run.sh` starts the
+program in rootless podman containers and `inside.py` drives it: X11 and
+Wayland, `tray` and `scaling`, side by side, in about half a minute; look at
+the screenshots in `target/desktop/`. The containers get no network, home
+folder, display or D-Bus of the host, and give their results back as a tar on
+stdout.
+
+*Tray*, over D-Bus: the icon drawn, closing to the tray and back, a second
 start, Start/Stop, Quit, a restarted panel, Chinese, the setting switched
-off, no tray at all. About ten seconds a desktop; look at the screenshots in
-`target/tray/`. The container gets no network, home folder, display or D-Bus
-of the host, and gives its results back as a tar on stdout. Its first run
-found that on Wayland, with the window closed, Stop stayed "Stop" and could
-not be undone from the tray: only the window told the menu. On Linux the menu
-now follows the queue itself (`Desktop::watch_running`).
+off, no tray at all. Its first run found that on Wayland, with the window
+closed, Stop stayed "Stop" and could not be undone from the tray: only the
+window told the menu. On Linux the menu now follows the queue itself
+(`Desktop::watch_running`).
+
+*Scaling*, measured on a picture of the screen: the window's size in points,
+the Add button's in pixels, and how many edges are sharp (a stretched picture
+has none); the size remembered between starts at different scales; a screen
+smaller than the window; a click (X11's test pointer; sway without a mouse
+gives windows no pointer). Changing the scale of an open window is right on
+Wayland and wrong on X11, in winit 0.30.13: `refresh_dpi_for_monitor` resizes
+the window but leaves `last_monitor`, so `scale_factor()` stays the old one
+and the next configure event resizes it again. Not worked around: rare, the
+next start draws right, and only the size is left to set by hand. Look again
+when winit is upgraded.
 
 ## Conventions
 
