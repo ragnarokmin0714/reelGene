@@ -166,18 +166,35 @@ fn header(g: &mut Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>
                     ui.label(RichText::new(t.reading).color(p.weak));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_button(ui, Icon::Gear, t.settings, None).clicked() {
+                    // Settings are named and the themes stand side by side
+                    // while there is room: two icons were taken for each
+                    // other (Roger, 2026-12-24).
+                    let gap = ui.spacing().item_spacing.x;
+                    let watch = widgets::button_width(ui, t.watch_clipboard) + gap;
+                    let room = ui.available_width() - watch - widgets::THEME_SWITCH - gap;
+                    let settings = if room >= widgets::button_width(ui, t.settings) {
+                        widgets::button(ui, Kind::Secondary, Some(Icon::Gear), t.settings)
+                    } else {
+                        widgets::icon_button(ui, Icon::Gear, t.settings, None)
+                    };
+                    if settings.clicked() {
                         let form = g.settings_form();
                         actions.push(Action::Open(Dialog::Settings(Box::new(form))));
                     }
                     // The other theme at once; Settings can go back to the system's.
                     let dark = ui.ctx().theme() == egui::Theme::Dark;
-                    let (icon, tip, next) = if dark {
-                        (Icon::Sun, t.to_light, "light")
+                    let (tip, next) = if dark {
+                        (t.to_light, "light")
                     } else {
-                        (Icon::Moon, t.to_dark, "dark")
+                        (t.to_dark, "dark")
                     };
-                    if widgets::icon_button(ui, icon, tip, None).clicked() {
+                    let themes = if room >= widgets::ICON_BUTTON {
+                        widgets::theme_switch(ui, dark, tip)
+                    } else {
+                        let icon = if dark { Icon::Sun } else { Icon::Moon };
+                        widgets::icon_button(ui, icon, tip, None)
+                    };
+                    if themes.clicked() {
                         let mut s = g.settings.clone();
                         s.theme = next.to_owned();
                         actions.push(Action::SaveSettings(Box::new(s), false));

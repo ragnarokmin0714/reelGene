@@ -102,31 +102,46 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             }
         }
         Icon::Sun => {
-            painter.circle_stroke(c, 0.17 * s, stroke);
+            // Filled: a ring with rays is what settings look like elsewhere.
+            painter.circle_filled(c, 0.22 * s, color);
             for i in 0..8 {
                 let a = i as f32 * std::f32::consts::FRAC_PI_4;
                 let (x, y) = (a.cos(), a.sin());
-                line(&[c + vec2(x, y) * 0.31 * s, c + vec2(x, y) * 0.42 * s]);
+                line(&[c + vec2(x, y) * 0.35 * s, c + vec2(x, y) * 0.46 * s]);
             }
         }
         Icon::Moon => {
             // A crescent: the outer circle's arc round the left, back along
             // a circle shifted right that meets it at both tips.
             use std::f32::consts::PI;
-            let r = 0.32 * s;
+            let r = 0.40 * s;
             let (from, to) = (0.3 * PI, 1.7 * PI);
             let tip = |a: f32| c + vec2(a.cos(), a.sin()) * r;
             let inner_c = c + vec2(0.56 * r, 0.0);
             let angle = |q: Pos2| (q.y - inner_c.y).atan2(q.x - inner_c.x);
             let inner_r = (tip(from) - inner_c).length();
-            let mut pts = arc(c, r, from, to);
-            pts.extend(arc(
+            let outer = arc(c, r, from, to);
+            let inner = arc(
                 inner_c,
                 inner_r,
-                angle(tip(to)) + 2.0 * PI,
                 angle(tip(from)),
-            ));
-            painter.add(Shape::closed_line(pts, stroke));
+                angle(tip(to)) + 2.0 * PI,
+            );
+            // Filled in strips between the two arcs, as egui fills only
+            // convex shapes; the thin outline smooths the edge.
+            let mut fill = egui::Mesh::default();
+            for (a, b) in outer.iter().zip(&inner) {
+                let i = fill.vertices.len() as u32;
+                fill.colored_vertex(*a, color);
+                fill.colored_vertex(*b, color);
+                if i > 0 {
+                    fill.add_triangle(i - 2, i - 1, i);
+                    fill.add_triangle(i - 1, i, i + 1);
+                }
+            }
+            painter.add(Shape::mesh(fill));
+            let edge: Vec<Pos2> = outer.into_iter().chain(inner.into_iter().rev()).collect();
+            painter.add(Shape::closed_line(edge, Stroke::new(1.0, color)));
         }
         Icon::Paste => {
             // A clipboard: the board, and the clip on its top edge.
@@ -199,12 +214,15 @@ pub fn icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
     response
 }
 
+/// How wide `icon_button` is.
+pub const ICON_BUTTON: f32 = 28.0;
+
 /// A square button with only an icon. `label` names it (tooltip, screen
 /// readers); `tone` colours it on hover, for the destructive ones.
 pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str, tone: Option<Color32>) -> Response {
     let p = theme::palette(ui);
     let enabled = ui.is_enabled();
-    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON_BUTTON), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     if ui.is_rect_visible(rect) {
         let hot = response.hovered() || response.has_focus();
@@ -222,6 +240,39 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str, tone: Option<Color32>) 
     response.on_hover_text(label)
 }
 
+/// How wide `theme_switch` is.
+pub const THEME_SWITCH: f32 = 56.0;
+
+/// The light and the dark theme side by side, the one in use lit: a switch,
+/// so it is not taken for the settings beside it. `label` names what a click
+/// does.
+pub fn theme_switch(ui: &mut Ui, dark: bool, label: &str) -> Response {
+    let p = theme::palette(ui);
+    let enabled = ui.is_enabled();
+    let (rect, response) = ui.allocate_exact_size(vec2(THEME_SWITCH, 28.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    if ui.is_rect_visible(rect) {
+        let round = CornerRadius::same(255);
+        let hot = response.hovered() || response.has_focus();
+        let track = if hot { p.hover } else { p.raised };
+        let border = Stroke::new(1.0, p.border);
+        ui.painter()
+            .rect(rect, round, track, border, egui::StrokeKind::Inside);
+        let half = |x| Rect::from_min_size(rect.min + vec2(x, 0.0), vec2(28.0, 28.0)).shrink(3.0);
+        let at = ui.ctx().animate_bool_responsive(response.id, dark);
+        let knob = half(at * (THEME_SWITCH - 28.0));
+        ui.painter().rect_filled(knob, round, p.knob);
+        for (icon, x, on, lit) in [
+            (Icon::Sun, 0.0, !dark, p.sun),
+            (Icon::Moon, THEME_SWITCH - 28.0, dark, p.text),
+        ] {
+            let color = if on { lit } else { p.weak };
+            paint(ui.painter(), half(x).shrink(3.5), icon, color);
+        }
+    }
+    response.on_hover_text(label)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// Filled with the accent: the one thing to do here.
@@ -230,6 +281,15 @@ pub enum Kind {
     Secondary,
     /// Filled red: confirming something that cannot be undone.
     Danger,
+}
+
+/// How wide `button` draws one with an icon and `text`.
+pub fn button_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::FontId::proportional(14.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+    galley.size().x + 22.0 + 26.0
 }
 
 /// A button with an optional icon before its text.

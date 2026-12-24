@@ -1024,6 +1024,32 @@ fn outside_the_download_hours_the_window_says_it_is_waiting() {
 }
 
 #[test]
+fn the_toolbar_fits_and_names_the_settings_where_it_can() {
+    // The least window, one in between, the usual one.
+    for (width, named) in [(480.0, false), (560.0, false), (900.0, true)] {
+        let env = env("toolbar");
+        let builder = Harness::builder().with_size([width, 320.0]);
+        let mut h = open_with(builder, desktop(&env, english(), false));
+        settle(&mut h);
+        let themes = h
+            .query_by_label(EN.to_light)
+            .or_else(|| h.query_by_label(EN.to_dark))
+            .expect("the theme button");
+        let row = [
+            h.get_by_label(EN.clear_done).rect(),
+            h.get_by_label(EN.watch_clipboard).rect(),
+            themes.rect(),
+            h.get_by_label(EN.settings).rect(),
+        ];
+        for (a, b) in row.iter().zip(&row[1..]) {
+            assert!(a.right() < b.left(), "at {width}: {a} and {b} overlap");
+        }
+        assert!(row[3].right() <= width, "at {width}: {}", row[3]);
+        assert_eq!(row[3].width() > 40.0, named, "at {width}: {}", row[3]);
+    }
+}
+
+#[test]
 fn the_toolbar_switches_the_theme_and_remembers_it() {
     let env = env("theme");
     let mut h = window(&env, english());
@@ -2109,6 +2135,8 @@ mod screens {
             }
         });
         shoot_sized("narrow", [560.0, 460.0], Dark, "zh-TW", demo);
+        shoot_sized("narrowest", [480.0, 320.0], Dark, "zh-TW", demo);
+        shoot_sized("narrowest-en", [480.0, 320.0], Light, "en", demo);
         for (name, theme, language) in [("paste", Dark, "zh-TW"), ("paste-light", Light, "en")] {
             shoot_sized(name, [900.0, 640.0], theme, language, paste_window);
         }

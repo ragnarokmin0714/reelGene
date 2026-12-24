@@ -31,6 +31,9 @@ pub struct Palette {
     pub weak: Color32,
     /// The empty part of a progress bar.
     pub track: Color32,
+    /// The lit half of the theme switch, and the sun on it.
+    pub knob: Color32,
+    pub sun: Color32,
     pub success: Color32,
     pub danger: Color32,
     pub warning: Color32,
@@ -47,6 +50,8 @@ pub const DARK: Palette = Palette {
     text: Color32::from_rgb(0xE7, 0xE9, 0xEE),
     weak: Color32::from_rgb(0x8E, 0x95, 0xA2),
     track: Color32::from_rgb(0x2C, 0x31, 0x3B),
+    knob: Color32::from_rgb(0x4A, 0x52, 0x62),
+    sun: Color32::from_rgb(0xFB, 0xBF, 0x24),
     success: Color32::from_rgb(0x34, 0xD3, 0x99),
     danger: Color32::from_rgb(0xF8, 0x71, 0x71),
     warning: Color32::from_rgb(0xFB, 0xBF, 0x24),
@@ -63,6 +68,8 @@ pub const LIGHT: Palette = Palette {
     text: Color32::from_rgb(0x1C, 0x20, 0x28),
     weak: Color32::from_rgb(0x6B, 0x72, 0x80),
     track: Color32::from_rgb(0xE4, 0xE7, 0xED),
+    knob: Color32::WHITE,
+    sun: Color32::from_rgb(0xF5, 0x9E, 0x0B),
     success: Color32::from_rgb(0x05, 0x96, 0x69),
     danger: Color32::from_rgb(0xDC, 0x26, 0x26),
     warning: Color32::from_rgb(0xB4, 0x53, 0x09),
