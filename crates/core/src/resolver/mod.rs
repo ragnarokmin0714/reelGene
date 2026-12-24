@@ -24,7 +24,7 @@ mod title;
 pub mod ytdlp;
 
 use crate::error::{Error, Result};
-use crate::hls::Quality;
+use crate::hls::{MediaPlaylist, Quality};
 use crate::http::Http;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -174,6 +174,8 @@ pub struct Whole {
     pub grade: Grade,
     /// See [`FileDownload::chunk`](crate::http::FileDownload::chunk).
     pub chunk: Option<u64>,
+    /// As [`MediaFile::pieces`].
+    pub pieces: Option<MediaPlaylist>,
 }
 
 impl From<Resolved> for Offer {
@@ -183,6 +185,7 @@ impl From<Resolved> for Offer {
                 from,
                 grade: Grade::default(),
                 chunk: None,
+                pieces: None,
             }),
             apart: None,
         }
@@ -209,6 +212,11 @@ pub struct MediaFile {
     pub grade: Grade,
     /// As [`Whole::chunk`].
     pub chunk: Option<u64>,
+    /// The pieces it comes in, when it is not one file (DASH): an init
+    /// section and its fragments, as in an fMP4 playlist. `url` then only
+    /// says where they were listed. A picture in pieces has its sound in
+    /// pieces too.
+    pub pieces: Option<MediaPlaylist>,
 }
 
 /// How good a file is, as far as the site says.

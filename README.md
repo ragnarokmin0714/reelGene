@@ -377,9 +377,10 @@ downloads both at once, each resumed where it stopped, and joins them with
 nothing else, or when its complete file or HLS playlist stops at a lower
 quality. Without ffmpeg it takes the complete one if there is one, else it
 saves the sound beside the video. Of several encodes of one height it takes
-H.264, which plays everywhere, though newer ones are smaller. A site that
-offers only the many small pieces of a DASH manifest does not work yet;
-reelgene says so.
+H.264, which plays everywhere, though newer ones are smaller. Where a site
+cuts both into many small pieces (a DASH manifest), they download like the
+segments of an HLS video: several at once, going on from the pieces already
+on disk. A live DASH stream does not work; reelgene says so.
 
 **Only the official yt-dlp runs.** yt-dlp signs every release: a list of its
 files' SHA-256 checksums, with an OpenPGP signature from yt-dlp's release

@@ -19,12 +19,13 @@ use super::{
 use crate::cookies;
 use crate::error::{Error, Result};
 use crate::failure::FailureKind;
+use crate::hls::{InitSection, MediaPlaylist, Segment};
 use crate::http::{Http, Proxy};
 use crate::net;
 use crate::tools::YtDlpTool;
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -304,7 +305,8 @@ impl Resolver for YtDlp {
 fn nothing_usable() -> Error {
     Error::Explained(
         FailureKind::OtherFormat,
-        "yt-dlp found neither files nor an HLS stream, only formats reelgene does not download"
+        "yt-dlp found neither files nor an HLS or DASH video, only formats reelgene does not \
+         download"
             .into(),
     )
 }
@@ -324,11 +326,13 @@ fn read_offer(info: &Value) -> Option<Offer> {
     (whole.is_some() || apart.is_some()).then_some(Offer { whole, apart })
 }
 
-/// The format yt-dlp picked, when it is one: a file, or an HLS playlist.
+/// The format yt-dlp picked, when it is one: a file, an HLS playlist, or DASH
+/// pieces (picture alone, or with the sound in them).
 fn whole(info: &Value) -> Option<Whole> {
     if info["requested_formats"].is_array() {
         return None;
     }
+    let mut in_pieces = None;
     let (kind, link) = match text(info, "protocol").unwrap_or_default() {
         // The master playlist, so the engine picks the quality itself.
         p if p.contains("m3u8") => {
@@ -336,6 +340,10 @@ fn whole(info: &Value) -> Option<Whole> {
             (MediaKind::Hls, link)
         }
         "http" | "https" | "" => (MediaKind::File, text(info, "url")),
+        PIECES if info["is_live"] != true => {
+            in_pieces = Some(pieces(info)?);
+            (MediaKind::Hls, listed_at(info))
+        }
         _ => return None,
     };
     Some(Whole {
@@ -344,23 +352,40 @@ fn whole(info: &Value) -> Option<Whole> {
             kind,
             headers: headers(info),
         },
-        grade: grade(info, info),
+        grade: grade(info, info, in_pieces.as_ref()),
         chunk: chunk(info),
+        pieces: in_pieces,
     })
 }
 
-/// The files that hold only picture or only sound: every height's picture
-/// that plays in the most places, and the sound to go with it.
+/// yt-dlp's name for a format that comes in pieces (DASH).
+const PIECES: &str = "http_dash_segments";
+
+/// Picture and sound apart: as a file each, which is simpler, or in pieces
+/// where only those have the taller picture.
 fn apart(info: &Value) -> Option<Apart> {
     // Never ends: there is no whole file to fetch.
     if info["is_live"] == true {
         return None;
     }
+    let files = of_protocols(info, &["http", "https"]);
+    let pieces = of_protocols(info, &[PIECES]);
+    let tallest = |a: &Apart| a.pictures.iter().filter_map(|p| p.grade.height).max();
+    match (files, pieces) {
+        (Some(f), Some(p)) if tallest(&p) > tallest(&f) => Some(p),
+        (Some(f), _) => Some(f),
+        (None, p) => p,
+    }
+}
+
+/// The formats that hold only picture or only sound: every height's picture
+/// that plays in the most places, and the sound to go with it.
+fn of_protocols(info: &Value, protocols: &[&str]) -> Option<Apart> {
     let formats = info["formats"].as_array()?;
     // yt-dlp lists them worst first.
-    let files = formats
-        .iter()
-        .filter(|f| matches!(text(f, "protocol"), Some("http" | "https")) && f["has_drm"] != true);
+    let files = formats.iter().filter(|f| {
+        text(f, "protocol").is_some_and(|p| protocols.contains(&p)) && f["has_drm"] != true
+    });
     let codec = |f: &Value, key| text(f, key).unwrap_or("none").to_owned();
     let (mut pictures, mut sounds) = (BTreeMap::<Option<u32>, &Value>::new(), Vec::new());
     for f in files {
@@ -368,7 +393,7 @@ fn apart(info: &Value) -> Option<Apart> {
             ("none", "none") => {}
             ("none", _) => sounds.push(f),
             (_, "none") => {
-                let best = pictures.entry(grade(f, info).height).or_insert(f);
+                let best = pictures.entry(height(f)).or_insert(f);
                 if plays(f) >= plays(best) {
                     *best = f;
                 }
@@ -423,14 +448,79 @@ fn sound<'a>(sounds: &[&'a Value]) -> Option<&'a Value> {
 
 fn file(format: &Value, info: &Value) -> Option<MediaFile> {
     let exact = format["filesize"].as_u64().unwrap_or(0);
+    let (link, pieces) = match text(format, "protocol") {
+        Some(PIECES) => (listed_at(format), Some(pieces(format)?)),
+        _ => (text(format, "url"), None),
+    };
     Some(MediaFile {
-        url: text(format, "url").and_then(web_link)?,
+        url: link.and_then(web_link)?,
         headers: headers(format),
         id: format!("{}/{exact}", text(format, "format_id").unwrap_or_default()),
         ext: text(format, "ext").unwrap_or_default().to_owned(),
-        grade: grade(format, info),
+        grade: grade(format, info, pieces.as_ref()),
         chunk: chunk(format),
+        pieces,
     })
+}
+
+/// Where pieces were listed: the manifest.
+fn listed_at(format: &Value) -> Option<&str> {
+    text(format, "manifest_url").or_else(|| text(format, "url"))
+}
+
+/// A format's pieces as the playlist they would be in HLS. yt-dlp lists the
+/// init section among them, as the one with no duration, first in every
+/// period; an extractor that gives no durations at all has it first.
+fn pieces(format: &Value) -> Option<MediaPlaylist> {
+    let listed = format["fragments"].as_array()?;
+    let base = [text(format, "fragment_base_url"), text(format, "url")]
+        .into_iter()
+        .flatten()
+        .find_map(web_link);
+    let timed = listed.iter().any(|f| f["duration"].is_number());
+    let mut list = MediaPlaylist {
+        is_vod: true,
+        ..Default::default()
+    };
+    let (mut init, mut again, mut seen) = (None, false, HashSet::new());
+    for (i, piece) in listed.iter().enumerate() {
+        let link = text(piece, "url").or_else(|| text(piece, "path"))?;
+        let url = match web_link(link) {
+            Some(url) => url,
+            None => base.as_ref()?.join(link).ok()?,
+        };
+        let duration = piece["duration"].as_f64();
+        if (timed && duration.is_none()) || (!timed && i == 0) {
+            let section = InitSection {
+                url,
+                byterange: None,
+                key: None,
+            };
+            let known = list.inits.iter().position(|i| *i == section);
+            init = Some(known.unwrap_or_else(|| {
+                list.inits.push(section);
+                list.inits.len() - 1
+            }));
+            again = !list.segments.is_empty();
+            continue;
+        }
+        // One address twice is a file cut by byte ranges, which yt-dlp does
+        // not pass on: each piece would be all of it.
+        if !seen.insert(url.clone()) {
+            return None;
+        }
+        list.segments.push(Segment {
+            seq: i as u64,
+            url,
+            duration: duration.unwrap_or(0.0),
+            byterange: None,
+            key: None,
+            // Without one there is no telling what the pieces are.
+            init: Some(init?),
+            discontinuity: std::mem::take(&mut again),
+        });
+    }
+    (!list.segments.is_empty()).then_some(list)
 }
 
 /// How much to ask for at a time, where yt-dlp knows a CDN to slow down
@@ -441,18 +531,23 @@ fn chunk(format: &Value) -> Option<u64> {
     Some(bytes.max(1 << 20))
 }
 
+fn height(format: &Value) -> Option<u32> {
+    format["height"].as_u64().and_then(|h| h.try_into().ok())
+}
+
 /// Its size is the site's own figure, else yt-dlp's estimate, else reckoned.
-fn grade(format: &Value, info: &Value) -> Grade {
+fn grade(format: &Value, info: &Value, pieces: Option<&MediaPlaylist>) -> Grade {
     let bitrate = bitrate(format);
     let size = [&format["filesize"], &format["filesize_approx"]]
         .into_iter()
         .find_map(Value::as_u64)
         .or_else(|| {
-            let secs = info["duration"].as_f64()?;
+            let secs = info["duration"].as_f64();
+            let secs = secs.or_else(|| pieces.map(MediaPlaylist::duration))?;
             (bitrate > 0).then_some((bitrate as f64 * secs / 8.0) as u64)
         });
     Grade {
-        height: format["height"].as_u64().and_then(|h| h.try_into().ok()),
+        height: height(format),
         bitrate,
         size,
     }
@@ -669,6 +764,131 @@ mod tests {
         let whole = hls.whole.unwrap().from;
         assert_eq!(whole.kind, MediaKind::Hls);
         assert_eq!(whole.url.path(), "/master.m3u8");
+    }
+
+    /// As yt-dlp 2026.12 lists one from a manifest: paths and an init section
+    /// without a duration.
+    fn in_pieces(mut format: Value, pieces: Value) -> Value {
+        let id = format["format_id"].as_str().unwrap().to_owned();
+        let more = json!({
+            "protocol": "http_dash_segments",
+            "url": "https://site.example/v/manifest.mpd?sig=1",
+            "manifest_url": "https://site.example/v/manifest.mpd?sig=1",
+            "fragment_base_url": format!("https://cdn.example/v/{id}/"),
+            "fragments": pieces,
+        });
+        let more = more.as_object().unwrap().clone();
+        format.as_object_mut().unwrap().extend(more);
+        format
+    }
+
+    fn some_pieces() -> Value {
+        json!([
+            { "path": "init.mp4" },
+            { "path": "1.m4s", "duration": 40.0 },
+            { "path": "2.m4s", "duration": 20.0 },
+        ])
+    }
+
+    #[test]
+    fn pieces_are_read_as_a_playlist_would_be() {
+        let mut info = two_files(vec![
+            in_pieces(
+                format("a", "none", "mp4a.40.2", 128.0, json!({})),
+                some_pieces(),
+            ),
+            in_pieces(picture("720", "avc1", 720, 1000.0), some_pieces()),
+        ]);
+        info["duration"] = Value::Null;
+        let apart = read_offer(&info).unwrap().apart.unwrap();
+        let picture = &apart.pictures[0];
+        assert_eq!(picture.url.path(), "/v/manifest.mpd");
+        assert_eq!(picture.grade.size, Some(7_500_000), "from 60 s of pieces");
+        let list = picture.pieces.as_ref().unwrap();
+        assert!(list.is_vod);
+        assert_eq!(list.inits.len(), 1);
+        assert_eq!(
+            list.inits[0].url.as_str(),
+            "https://cdn.example/v/720/init.mp4"
+        );
+        let got: Vec<_> = list
+            .segments
+            .iter()
+            .map(|s| (s.seq, s.url.path(), s.duration, s.init))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (1, "/v/720/1.m4s", 40.0, Some(0)),
+                (2, "/v/720/2.m4s", 20.0, Some(0))
+            ]
+        );
+        assert!(apart.sound.pieces.is_some());
+    }
+
+    #[test]
+    fn a_new_period_brings_its_own_init_section() {
+        let list = |given: Value| pieces(&in_pieces(picture("p", "avc1", 720, 1.0), given));
+        let two = list(json!([
+            { "path": "ad/init" }, { "path": "ad/1", "duration": 5.0 },
+            { "url": "https://other.example/init" },
+            { "url": "https://other.example/1", "duration": 5.0 },
+            { "url": "https://other.example/2", "duration": 5.0 },
+        ]));
+        let two = two.unwrap();
+        assert_eq!(two.inits.len(), 2);
+        let marks: Vec<_> = two
+            .segments
+            .iter()
+            .map(|s| (s.init, s.discontinuity))
+            .collect();
+        assert_eq!(marks, [(Some(0), false), (Some(1), true), (Some(1), false)]);
+        // Without durations, only the first can be the init section.
+        let untimed = list(json!([{ "path": "i" }, { "path": "1" }, { "path": "2" }]));
+        assert_eq!(untimed.unwrap().segments.len(), 2);
+        // Not to be pieced together: byte ranges of one file, no init, none.
+        for wrong in [
+            json!([{ "path": "i" }, { "path": "f", "duration": 4.0 }, { "path": "f", "duration": 4.0 }]),
+            json!([{ "path": "1", "duration": 4.0 }, { "path": "2", "duration": 4.0 }]),
+            json!([{ "path": "i" }]),
+            json!([]),
+        ] {
+            assert!(list(wrong.clone()).is_none(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn pieces_are_taken_for_a_taller_picture_than_the_files_have() {
+        let sound = || format("a", "none", "mp4a.40.2", 128.0, json!({}));
+        let offer = |piece_height: u32| {
+            let taller = picture("pieces", "avc1", piece_height, 9000.0);
+            read_offer(&two_files(vec![
+                sound(),
+                in_pieces(sound(), some_pieces()),
+                picture("file", "avc1", 1080, 3000.0),
+                in_pieces(taller, some_pieces()),
+            ]))
+        };
+        let in_pieces_at = |height: u32| {
+            let apart = offer(height).unwrap().apart.unwrap();
+            let all = apart.pictures.iter().chain([&apart.sound]);
+            all.map(|f| f.pieces.is_some()).collect::<Vec<_>>()
+        };
+        assert_eq!(in_pieces_at(2160), [true, true], "both, never mixed");
+        assert_eq!(in_pieces_at(1080), [false, false], "files are simpler");
+    }
+
+    #[test]
+    fn a_video_without_sound_may_come_in_pieces_too() {
+        let mut silent = in_pieces(picture("p", "avc1", 720, 1000.0), some_pieces());
+        silent["formats"] = json!([silent.clone()]);
+        let offer = read_offer(&silent).unwrap();
+        assert!(offer.apart.is_none());
+        let whole = offer.whole.unwrap();
+        assert_eq!(whole.pieces.unwrap().segments.len(), 2);
+        assert_eq!(whole.grade.height, Some(720));
+        silent["is_live"] = true.into();
+        assert!(read_offer(&silent).is_none(), "a live one never ends");
     }
 
     #[test]

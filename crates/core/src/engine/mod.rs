@@ -583,10 +583,12 @@ impl Engine {
         let mut options = apart.map(|a| apart_options(&a)).unwrap_or_default();
         if let Some(whole) = offer.whole {
             let more = match whole.from.kind {
-                MediaKind::Hls => self.variants(source, r, found, &whole.from).await?,
-                // A single file by itself leaves nothing to choose.
-                MediaKind::File if options.is_empty() => Vec::new(),
-                MediaKind::File => QualityOption::of(&whole.grade).into_iter().collect(),
+                MediaKind::Hls if whole.pieces.is_none() => {
+                    self.variants(source, r, found, &whole.from).await?
+                }
+                // One thing by itself leaves nothing to choose.
+                _ if options.is_empty() => Vec::new(),
+                _ => QualityOption::of(&whole.grade).into_iter().collect(),
             };
             // Best first, and every picture apart is taller than the whole.
             options.extend(more);

@@ -42,7 +42,7 @@ pub enum FailureKind {
     /// Asked to sign in even with the imported cookies.
     CookiesRefused,
     /// There is a video, but only in a form reelgene does not download (a
-    /// DASH manifest's pieces, RTMP).
+    /// live DASH stream, RTMP).
     OtherFormat,
     YtDlp,
     Site,

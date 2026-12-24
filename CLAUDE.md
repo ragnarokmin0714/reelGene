@@ -122,8 +122,9 @@ downloads or `--exec`), the link after `--`, a timeout, capped output. It is
 asked for one file with picture and sound, else any HLS video *for its master
 playlist* (`manifest_url`): such masters list the sound as audio renditions,
 which the engine already fetches and joins. Files for picture and sound each
-are read from its list of formats (next entry). Only formats in fragments
-(`http_dash_segments`), RTMP and the like left: `FailureKind::OtherFormat`.
+are read from its list of formats (next entry), and so are DASH pieces (the
+one after). Only RTMP, live DASH and the like left:
+`FailureKind::OtherFormat`.
 The proxy in settings reaches it through the environment (`go_through`),
 not an argument, which everyone on the machine can read.
 
@@ -148,6 +149,19 @@ not one for 10 MiB, so `download_to` asks range by range. Each range checks
 the link's signature again, so for files the three re-resolves count only
 those in a row without a new byte. Tried on a real site on 2026-12-23: killed
 once, stopped once, the MP4 equal by SHA-256 to one downloaded in one go.
+
+**DASH pieces are a playlist** (2026-12-24). yt-dlp's `http_dash_segments`
+formats list `fragments`; `ytdlp::pieces` turns them into a
+`MediaPlaylist`, carried by `Whole.pieces` / `MediaFile.pieces`, and
+`Worker::segments` downloads them as it does HLS: resume per piece, keyed by
+plan and not by address, since links are signed anew. The fragment without a
+duration is the init section, a second one a new period (a discontinuity). Files are
+preferred, as simpler; pieces only for a taller picture than the files have.
+Not taken: live, no init section, one address twice (byte ranges, which
+yt-dlp does not pass on: every piece would be the whole file). An init
+section marked encrypted is refused as DRM whatever the list said
+(`mux::is_encrypted_init`), and WebM that changes encoding partway before
+anything downloads, as nothing here can join it.
 
 **Only an official yt-dlp runs** (`tools.rs`, `pgp.rs`). yt-dlp signs each
 release's `SHA2-256SUMS` with its OpenPGP key, built in as `yt-dlp.asc`. Before

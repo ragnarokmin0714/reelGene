@@ -14,7 +14,7 @@ use reelgene_core::engine::{
     Command, Engine, EngineConfig, EpisodeId, Event, Notice, Status, Target,
 };
 use reelgene_core::failure::FailureKind;
-use reelgene_core::hls::Quality;
+use reelgene_core::hls::{InitSection, MediaPlaylist, Quality, Segment};
 use reelgene_core::http::HttpConfig;
 use reelgene_core::paths::DEFAULT_TEMPLATE;
 use reelgene_core::resolver::{
@@ -1029,6 +1029,7 @@ fn put_apart(cdn: &FakeCdn) -> Apart {
                 size: Some(len as u64),
             },
             chunk: Some(CHUNK),
+            pieces: None,
         }
     };
     Apart {
@@ -1052,6 +1053,7 @@ fn whole_file(url: Url, height: u32) -> Whole {
             ..Grade::default()
         },
         chunk: None,
+        pieces: None,
     }
 }
 
@@ -1160,6 +1162,144 @@ async fn without_ffmpeg_a_whole_file_is_taken_else_the_sound_is_saved_beside() {
     assert_eq!(path, h.out().join("Clip (2).audio.m4a"));
     assert_eq!(std::fs::read(&output).unwrap().len(), PICTURE);
     assert_eq!(std::fs::read(&path).unwrap().len(), SOUND);
+}
+
+const PIECES: u64 = 4;
+
+/// `track` in pieces at `/<at>/<track>/init`, `…/0`, `…/1`, as a DASH
+/// manifest lists them. What is in them does not depend on `at`.
+fn put_pieces(cdn: &FakeCdn, at: &str, track: &str) -> MediaPlaylist {
+    let put = |name: &str| {
+        let path = format!("/{at}/{track}/{name}");
+        cdn.serve(&path, piece(track, name));
+        cdn.url(&path)
+    };
+    let init = InitSection {
+        url: put("init"),
+        byterange: None,
+        key: None,
+    };
+    let segments = (0..PIECES).map(|i| Segment {
+        seq: i + 1,
+        url: put(&i.to_string()),
+        duration: 4.0,
+        byterange: None,
+        key: None,
+        init: Some(0),
+        discontinuity: false,
+    });
+    MediaPlaylist {
+        is_vod: true,
+        segments: segments.collect(),
+        inits: vec![init],
+        ..Default::default()
+    }
+}
+
+fn piece(track: &str, name: &str) -> Vec<u8> {
+    format!("\0{track} {name};").into_bytes()
+}
+
+fn joined(track: &str) -> Vec<u8> {
+    let names = (0..PIECES).map(|i| i.to_string());
+    std::iter::once("init".to_owned())
+        .chain(names)
+        .flat_map(|name| piece(track, &name))
+        .collect()
+}
+
+/// The formats of `put_apart`, but in pieces under `/<at>/`.
+fn put_apart_pieces(cdn: &FakeCdn, at: &str) -> Apart {
+    let mut apart = put_apart(cdn);
+    for file in apart.pictures.iter_mut().chain([&mut apart.sound]) {
+        let track = file.id.trim_start_matches('/').split('.').next().unwrap();
+        file.pieces = Some(put_pieces(cdn, at, track));
+        file.url = cdn.url("/manifest.mpd");
+    }
+    apart
+}
+
+#[tokio::test]
+async fn a_video_in_pieces_goes_on_from_new_addresses() {
+    let cdn = FakeCdn::start().await;
+    let site = Site::default();
+    site.answer(only(put_apart_pieces(&cdn, "monday")));
+    cdn.fail("/monday/1080/2", [Fault::Stall(Duration::from_secs(60))]);
+    let mut h = harness_with("pieces", site.registered()).await;
+    let page = cdn.url("/watch");
+    let found = h.engine.discover(&page, None).await.unwrap();
+    let options = h.engine.qualities(&page, &found).await.unwrap();
+    let heights: Vec<u32> = options.iter().map(|o| o.height).collect();
+    assert_eq!(heights, [1080, 720]);
+
+    let ep = add_clip(&h, &cdn, Quality::Best).await;
+    h.segments_done(ep, 2).await;
+    reached(&cdn, "/monday/1080/2").await;
+    h.engine.send(Command::Pause(Target::Episode(ep)));
+    h.status("the pause", ep, |s| *s == Status::Paused).await;
+
+    site.answer(only(put_apart_pieces(&cdn, "tuesday")));
+    h.engine.send(Command::Resume(Target::All));
+    let notice = h
+        .until("a notice", |e| matches!(e, Event::Notice { .. }))
+        .await;
+    let Event::Notice {
+        notice: Notice::AudioSeparate { path: sound, .. },
+        ..
+    } = notice
+    else {
+        panic!("without ffmpeg the sound is saved beside, got {notice:?}");
+    };
+    let output = h.done(ep).await;
+    assert_eq!(output, h.out().join("Clip.mp4"));
+    assert_eq!(std::fs::read(&output).unwrap(), joined("1080"));
+    assert_eq!(sound, h.out().join("Clip.audio.m4a"));
+    assert_eq!(std::fs::read(&sound).unwrap(), joined("sound"));
+    for (i, times) in [0, 0, 1, 1].iter().enumerate() {
+        let path = format!("/tuesday/1080/{i}");
+        assert_eq!(cdn.hits(&path).len(), *times, "{path}");
+    }
+    let hit = &cdn.hits("/tuesday/1080/3")[0];
+    assert_eq!(hit.headers["referer"], "https://site.example/");
+    assert!(cdn.hits("/manifest.mpd").is_empty(), "it was read already");
+    assert!(cdn.hits("/tuesday/720/0").is_empty());
+    assert!(!h.out().join(".reelgene").exists());
+}
+
+#[tokio::test]
+async fn one_track_in_pieces_is_a_video_by_itself() {
+    let cdn = FakeCdn::start().await;
+    let site = Site::default();
+    let mut whole = whole_file(cdn.url("/manifest.mpd"), 720);
+    whole.pieces = Some(put_pieces(&cdn, "silent", "720"));
+    site.answer(Offer {
+        whole: Some(whole),
+        apart: None,
+    });
+    let mut h = harness_with("pieces-silent", site.registered()).await;
+    let page = cdn.url("/watch");
+    let found = h.engine.discover(&page, None).await.unwrap();
+    let options = h.engine.qualities(&page, &found).await.unwrap();
+    assert!(options.is_empty(), "nothing to choose: {options:?}");
+    let ep = add_clip(&h, &cdn, Quality::Best).await;
+    let output = h.done(ep).await;
+    assert_eq!(output, h.out().join("Clip.mp4"));
+    assert_eq!(std::fs::read(&output).unwrap(), joined("720"));
+}
+
+#[tokio::test]
+async fn pieces_encrypted_without_the_site_saying_so_are_refused() {
+    let cdn = FakeCdn::start().await;
+    let site = Site::default();
+    site.answer(only(put_apart_pieces(&cdn, "a")));
+    let mut init = b"\0\0\0\x18ftypiso5\0\0\0\0 moov stsd \0\0\0\x99".to_vec();
+    init.extend(b"encv\0\0\0\0\0\0\0\x01");
+    cdn.serve("/a/1080/init", init);
+    let mut h = harness_with("pieces-drm", site.registered()).await;
+    let ep = add_clip(&h, &cdn, Quality::Best).await;
+    let error = h.failed(ep).await;
+    assert!(error.contains("Common Encryption"), "{error}");
+    assert!(cdn.hits("/a/1080/0").is_empty(), "nothing was fetched");
 }
 
 #[cfg(unix)]

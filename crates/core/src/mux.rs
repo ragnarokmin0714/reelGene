@@ -85,6 +85,14 @@ pub fn looks_like_media(head: &[u8]) -> bool {
     ts || bmff || head.starts_with(b"ID3") || adts(head)
 }
 
+/// Whether an init section says its samples are encrypted: `encv` or `enca`
+/// where the codec's name goes, followed by the six zeros every such entry
+/// starts with. That is Common Encryption, which the DRM systems share.
+pub fn is_encrypted_init(init: &[u8]) -> bool {
+    init.windows(10)
+        .any(|w| matches!(&w[..4], b"encv" | b"enca") && w[4..] == [0; 6])
+}
+
 /// Two ADTS frames in a row: a sync word, a frame length that lands on the
 /// next sync word.
 fn adts(head: &[u8]) -> bool {
@@ -842,6 +850,18 @@ mod tests {
         assert_eq!(ff("8.0-essentials_build-www.gyan.dev").built(), None);
         assert_eq!(ff("6.1.1-3ubuntu5").built(), None);
         assert_eq!(ff("n9.0-12345678").built(), None, "not a date");
+    }
+
+    #[test]
+    fn common_encryption_is_known_by_its_sample_entry() {
+        let entry = |name: &[u8]| [b"\0\0\0\x99", name, &[0, 0, 0, 0, 0, 0, 0, 1]].concat();
+        assert!(is_encrypted_init(&entry(b"encv")));
+        assert!(is_encrypted_init(&entry(b"enca")));
+        assert!(!is_encrypted_init(&entry(b"avc1")));
+        assert!(!is_encrypted_init(
+            b"\0\0\0\x20udta\0\0 un verano encantado"
+        ));
+        assert!(!is_encrypted_init(b"enca"));
     }
 
     /// With `REELGENE_TEST_FFMPEG` naming a real ffmpeg: it joins what
