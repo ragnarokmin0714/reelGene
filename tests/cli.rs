@@ -246,6 +246,26 @@ fn a_second_instance_is_refused_while_the_first_holds_the_folder() {
     assert!(text(&out).contains("resolvers  direct"), "{}", text(&out));
 }
 
+/// They began with `\\?\` on Windows up to 0.1.0-rc.29: Explorer opens no
+/// such path, and one never equals the same folder as a person writes it, so
+/// a tools folder among the downloads passed as being elsewhere.
+#[test]
+fn a_portable_copy_names_its_folders_plainly() {
+    let home = Home::new("portable");
+    let built = Path::new(env!("CARGO_BIN_EXE_reelgene"));
+    let exe = home.path().join(built.file_name().unwrap());
+    // A link first: on Linux a program just written may be "busy".
+    std::fs::hard_link(built, &exe)
+        .or_else(|_| std::fs::copy(built, &exe).map(drop))
+        .unwrap();
+    std::fs::write(home.path().join("reelgene.portable"), "").unwrap();
+    let mut cmd = home.program(&exe, &["doctor"]);
+    cmd.env_remove("REELGENE_HOME");
+    let said = text(&cmd.output().unwrap());
+    assert!(said.contains("mode       portable"), "{said}");
+    assert!(!said.contains(r"\\?\"), "{said}");
+}
+
 #[test]
 fn bad_input_is_explained() {
     let home = Home::new("bad");

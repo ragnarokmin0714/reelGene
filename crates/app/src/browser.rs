@@ -23,6 +23,7 @@
 //! the browser and out of the queue.
 
 use crate::handoff::{self, Given};
+use crate::platform::{plain, plain_path};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
@@ -291,50 +292,7 @@ pub fn this_program() -> io::Result<PathBuf> {
 /// a path: it took the pipes, failed, and the browser said only "Error when
 /// communicating with the native messaging host" (up to 0.1.0-rc.22).
 pub fn program_path(exe: &Path) -> io::Result<PathBuf> {
-    let canonical = exe.canonicalize()?;
-    Ok(match canonical.to_str().and_then(plain) {
-        Some(p) => PathBuf::from(p),
-        None => canonical,
-    })
-}
-
-/// `\\?\C:\x` as `C:\x`, `\\?\UNC\host\share\x` as `\\host\share\x`;
-/// `None` for any other path, and for one the plain form would change:
-/// past `MAX_PATH`, or with a name Windows trims or reserves there.
-fn plain(path: &str) -> Option<String> {
-    let rest = path.strip_prefix(r"\\?\")?;
-    let plain = match rest.strip_prefix(r"UNC\") {
-        Some(share) => format!(r"\\{share}"),
-        None => {
-            let b = rest.as_bytes();
-            let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
-            drive.then(|| rest.to_owned())?
-        }
-    };
-    // MAX_PATH counts the closing NUL.
-    if plain.encode_utf16().count() >= 260 {
-        return None;
-    }
-    let reserved = |name: &str| {
-        let stem = name.split('.').next().unwrap_or_default().trim_end();
-        let upper = stem.to_ascii_uppercase();
-        matches!(
-            upper.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) || (upper.len() == 4
-            && (upper.starts_with("COM") || upper.starts_with("LPT"))
-            && upper.as_bytes()[3].is_ascii_digit())
-    };
-    let odd = rest.split('\\').skip(1).any(|name| {
-        name.is_empty()
-            || name == "."
-            || name == ".."
-            || name.ends_with('.')
-            || name.ends_with(' ')
-            || name.contains('/')
-            || reserved(name)
-    });
-    (!odd).then_some(plain)
+    Ok(plain_path(exe.canonicalize()?))
 }
 
 /// What is registered now, for this program in `data_dir`.
@@ -1351,32 +1309,7 @@ mod tests {
     }
 
     #[test]
-    fn browsers_are_given_a_path_cmd_can_start() {
-        assert_eq!(
-            plain(r"\\?\C:\Users\r\Downloads\reelgene\reelgene.exe").as_deref(),
-            Some(r"C:\Users\r\Downloads\reelgene\reelgene.exe")
-        );
-        assert_eq!(
-            plain(r"\\?\UNC\nas\apps\reelgene.exe").as_deref(),
-            Some(r"\\nas\apps\reelgene.exe")
-        );
-        // Already plain, or another system's path: as it is.
-        assert_eq!(plain(r"C:\Users\r\reelgene.exe"), None);
-        assert_eq!(plain("/opt/reelgene/reelgene"), None);
-        // Kept verbatim where the plain form would name something else.
-        for verbatim in [
-            r"\\?\C:\odd.\reelgene.exe",
-            r"\\?\C:\odd \reelgene.exe",
-            r"\\?\C:\con\reelgene.exe",
-            r"\\?\C:\LPT1.txt\reelgene.exe",
-            r"\\?\Volume{0b2a}\reelgene.exe",
-            r"\\?\GLOBALROOT\Device\x.exe",
-        ] {
-            assert_eq!(plain(verbatim), None, "{verbatim}");
-        }
-        let long = format!(r"\\?\C:\{}\reelgene.exe", "a".repeat(250));
-        assert_eq!(plain(&long), None);
-        // An old registration of this very copy is this copy, not another.
+    fn an_old_verbatim_registration_is_this_copy() {
         let exe = Path::new(r"C:\Users\r\reelgene.exe");
         assert!(names_this(Path::new(r"\\?\C:\Users\r\reelgene.exe"), exe));
         assert!(!names_this(

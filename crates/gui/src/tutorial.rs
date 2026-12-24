@@ -21,9 +21,7 @@ pub fn write(data_dir: &Path, downloads: &Path) -> io::Result<PathBuf> {
     if std::fs::read(&file).ok().as_deref() != Some(PAGE) {
         std::fs::write(&file, PAGE)?;
     }
-    // A portable copy's folder is a verbatim `\\?\` path on Windows, which
-    // Explorer does not open.
-    reelgene_app::browser::program_path(&file)
+    Ok(file)
 }
 
 /// The data folder, unless it is hidden, as on Linux (`~/.local/share`):

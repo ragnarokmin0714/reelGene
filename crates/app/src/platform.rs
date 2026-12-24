@@ -96,20 +96,108 @@ fn keep_std_handles_here() {
     }
 }
 
-/// Show a file selected in its folder, or open a folder, in the file manager.
+/// `path` without the verbatim `\\?\` that `canonicalize` puts before it on
+/// Windows, where it can go: cmd.exe and Explorer do not take such a path, a
+/// person does not expect to see one, and one never equals its plain spelling.
+pub fn plain_path(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(plain) {
+        Some(p) => PathBuf::from(p),
+        None => path,
+    }
+}
+
+/// `\\?\C:\x` as `C:\x`, `\\?\UNC\host\share\x` as `\\host\share\x`;
+/// `None` for any other path, and for one the plain form would change:
+/// past `MAX_PATH`, or with a name Windows trims or reserves there.
+pub fn plain(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    let plain = match rest.strip_prefix(r"UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => {
+            let b = rest.as_bytes();
+            let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+            drive.then(|| rest.to_owned())?
+        }
+    };
+    if too_long(&plain) {
+        return None;
+    }
+    let reserved = |name: &str| {
+        let stem = name.split('.').next().unwrap_or_default().trim_end();
+        let upper = stem.to_ascii_uppercase();
+        matches!(
+            upper.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.as_bytes()[3].is_ascii_digit())
+    };
+    let odd = rest.split('\\').skip(1).any(|name| {
+        name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.ends_with('.')
+            || name.ends_with(' ')
+            || name.contains('/')
+            || reserved(name)
+    });
+    (!odd).then_some(plain)
+}
+
+/// Past `MAX_PATH`, which counts the closing NUL.
+fn too_long(path: &str) -> bool {
+    path.encode_utf16().count() >= 260
+}
+
+/// What to tell Explorer to show `path`, a file selected in its folder or a
+/// folder opened. Explorer takes neither a verbatim path nor a long one, and
+/// shows the Documents folder instead: the nearest folder it does take then.
+#[cfg(any(windows, test))]
+fn for_explorer(path: &str, is_file: bool) -> String {
+    let mut at = path;
+    loop {
+        let verbatim = at.starts_with(r"\\?\");
+        // `/` is a separator to Windows, but not to Explorer.
+        let shown = if verbatim {
+            plain(at)
+        } else {
+            Some(at.replace('/', r"\"))
+        };
+        if let Some(shown) = shown.filter(|p| !too_long(p)) {
+            // Exactly /select,"C:\path"; the usual quoting confuses it. And
+            // always quoted: a comma ends an unquoted path.
+            let select = if is_file && at.len() == path.len() {
+                "/select,"
+            } else {
+                ""
+            };
+            return format!("{select}\"{shown}\"");
+        }
+        match at.rfind(['\\', '/']) {
+            Some(cut) if cut > r"\\?\C:".len() => at = &at[..cut],
+            _ => return format!("\"{path}\""),
+        }
+    }
+}
+
+/// Explorer, told `what` exactly as written.
+#[cfg(windows)]
+fn explorer(what: String) {
+    use std::os::windows::process::CommandExt;
+    let Some(root) = std::env::var_os("SystemRoot").map(PathBuf::from) else {
+        return;
+    };
+    if root.is_absolute() {
+        let mut cmd = Command::new(root.join("explorer.exe"));
+        cmd.raw_arg(what);
+        spawn_detached(cmd);
+    }
+}
+
 /// A web page in the default browser.
 pub fn open_url(url: &str) {
     #[cfg(windows)]
-    {
-        let Some(root) = std::env::var_os("SystemRoot").map(PathBuf::from) else {
-            return;
-        };
-        if root.is_absolute() {
-            let mut cmd = Command::new(root.join("explorer.exe"));
-            cmd.arg(url);
-            spawn_detached(cmd);
-        }
-    }
+    explorer(format!("\"{}\"", url.replace('"', "%22")));
     #[cfg(not(windows))]
     if let Some(open) = which("xdg-open") {
         let mut cmd = Command::new(open);
@@ -118,25 +206,10 @@ pub fn open_url(url: &str) {
     }
 }
 
+/// Show a file selected in its folder, or open a folder, in the file manager.
 pub fn reveal(path: &Path) {
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let Some(root) = std::env::var_os("SystemRoot").map(PathBuf::from) else {
-            return;
-        };
-        if !root.is_absolute() {
-            return;
-        }
-        let mut cmd = Command::new(root.join("explorer.exe"));
-        if path.is_file() {
-            // Explorer wants exactly /select,"C:\path"; normal quoting confuses it.
-            cmd.raw_arg(format!("/select,\"{}\"", path.display()));
-        } else {
-            cmd.arg(path);
-        }
-        spawn_detached(cmd);
-    }
+    explorer(for_explorer(&path.to_string_lossy(), path.is_file()));
     #[cfg(not(windows))]
     {
         let dir = if path.is_file() {
@@ -282,6 +355,57 @@ mod tests {
         }
         assert!(mark.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_verbatim_path_is_said_plainly() {
+        assert_eq!(
+            plain(r"\\?\C:\Users\r\Downloads\reelgene\reelgene.exe").as_deref(),
+            Some(r"C:\Users\r\Downloads\reelgene\reelgene.exe")
+        );
+        assert_eq!(
+            plain(r"\\?\UNC\nas\apps\reelgene.exe").as_deref(),
+            Some(r"\\nas\apps\reelgene.exe")
+        );
+        // Already plain, or another system's path: as it is.
+        assert_eq!(plain(r"C:\Users\r\reelgene.exe"), None);
+        assert_eq!(plain("/opt/reelgene/reelgene"), None);
+        // Kept verbatim where the plain form would name something else.
+        for verbatim in [
+            r"\\?\C:\odd.\reelgene.exe",
+            r"\\?\C:\odd \reelgene.exe",
+            r"\\?\C:\con\reelgene.exe",
+            r"\\?\C:\LPT1.txt\reelgene.exe",
+            r"\\?\Volume{0b2a}\reelgene.exe",
+            r"\\?\GLOBALROOT\Device\x.exe",
+        ] {
+            assert_eq!(plain(verbatim), None, "{verbatim}");
+        }
+        let long = format!(r"\\?\C:\{}\reelgene.exe", "a".repeat(250));
+        assert_eq!(plain(&long), None);
+    }
+
+    #[test]
+    fn explorer_is_told_a_path_it_takes() {
+        let file = |p: &str| for_explorer(p, true);
+        let folder = |p: &str| for_explorer(p, false);
+        // A portable copy's, as queues from before 0.1.0-rc.30 keep it.
+        assert_eq!(
+            file(r"\\?\C:\rg\downloads\劇 第1集.mp4"),
+            "/select,\"C:\\rg\\downloads\\劇 第1集.mp4\""
+        );
+        assert_eq!(folder(r"\\?\C:\rg\downloads"), r#""C:\rg\downloads""#);
+        assert_eq!(folder(r"\\?\UNC\nas\v"), r#""\\nas\v""#);
+        assert_eq!(folder(r"D:\a,b"), r#""D:\a,b""#);
+        assert_eq!(file("D:/v/a.mp4"), "/select,\"D:\\v\\a.mp4\"");
+        // Too long, or a name only a verbatim path can say: the folder.
+        let long = "x".repeat(200);
+        for start in [r"\\?\C:\v", r"C:\v"] {
+            let shown = file(&format!(r"{start}\{long}\{long}.mp4"));
+            assert_eq!(shown, format!(r#""C:\v\{long}""#));
+        }
+        assert_eq!(file(r"\\?\C:\v\con\a.mp4"), r#""C:\v""#);
+        assert_eq!(folder(r"\\?\Volume{0b2a}\v"), r#""\\?\Volume{0b2a}\v""#);
     }
 
     #[test]
