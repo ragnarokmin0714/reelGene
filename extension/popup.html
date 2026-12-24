@@ -24,6 +24,24 @@
     <ul id="earlier-list"></ul>
   </details>
   <p id="empty" class="empty" data-i18n="empty" hidden></p>
+  <section id="pictures" class="pictures" hidden>
+    <button id="find-pictures" class="plain" data-i18n="findPictures"></button>
+    <div id="picture-panel" hidden>
+      <p id="picture-help" class="picture-help"></p>
+      <ul id="picture-list" class="grid"></ul>
+      <details id="picture-aside" class="aside" hidden>
+        <summary id="picture-aside-title"></summary>
+        <ul id="picture-aside-list" class="grid"></ul>
+      </details>
+      <div class="foot">
+        <div id="picture-actions" class="actions">
+          <button id="tick-pictures" class="plain"></button>
+          <button id="send-pictures"></button>
+        </div>
+        <p id="picture-note" class="note" role="status" hidden></p>
+      </div>
+    </div>
+  </section>
   <script type="module" src="popup.js"></script>
 </body>
 </html>

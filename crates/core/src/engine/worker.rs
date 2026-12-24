@@ -123,6 +123,8 @@ pub(super) async fn run(
             None => return Err(Error::resolver(&job.resolver, "it offers no video")),
         };
         match result {
+            // There is no newer link, and the no was meant.
+            Err(e) if e.is_refusal() && resolver.gentle().is_some() => return Err(e),
             Err(e) if e.is_expired_url() && w.refreshed < MAX_REFRESH => {
                 w.refreshed += 1;
                 log::info!(

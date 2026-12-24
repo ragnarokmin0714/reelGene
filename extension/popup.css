@@ -100,3 +100,43 @@ button.done { background: transparent; color: var(--ok); padding: 5px 4px; }
 .aside ul { padding: 0; }
 .aside li { opacity: .7; }
 .aside li:hover { opacity: 1; }
+.pictures { padding: 10px 14px 0; border-top: 1px solid var(--line); }
+/* In reach however many pictures there are. */
+.foot { position: sticky; bottom: 0; z-index: 2; padding: 10px 0 14px; background: var(--bg); }
+.foot:not(:has(> :not([hidden]))) { display: none; }
+button.plain { background: transparent; color: var(--accent); border: 1px solid var(--line); }
+#find-pictures { width: 100%; padding: 7px 12px; margin-bottom: 14px; }
+.picture-help { margin: 0 0 8px; font-size: 11px; color: var(--muted); }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 0; }
+.grid li, .aside .grid li { display: block; padding: 0; opacity: 1; }
+.grid label {
+  position: relative; display: block; aspect-ratio: 1;
+  border-radius: 8px; overflow: hidden;
+  background: var(--card); border: 2px solid var(--line);
+  cursor: pointer;
+}
+.grid label:has(:checked) { border-color: var(--accent); }
+.grid label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.grid img { width: 100%; height: 100%; object-fit: cover; opacity: .55; }
+.grid :checked + img { opacity: 1; }
+.grid input { position: absolute; top: 6px; left: 6px; margin: 0; z-index: 1; accent-color: var(--accent); }
+.number {
+  position: absolute; top: 5px; right: 5px;
+  min-width: 18px; padding: 1px 5px; border-radius: 9px;
+  background: var(--accent); color: var(--accent-fg);
+  font-size: 11px; font-weight: 600; text-align: center;
+}
+.number:empty, .size:empty { display: none; }
+.size {
+  position: absolute; right: 4px; bottom: 4px;
+  padding: 0 4px; border-radius: 4px;
+  background: rgb(0 0 0 / .6); color: #fff; font-size: 10px;
+}
+.pictures .aside { margin: 8px 0 0; }
+.pictures .aside summary { padding: 8px 0 6px; }
+.actions { display: flex; justify-content: space-between; gap: 8px; }
+.actions[hidden] { display: none; }
+.pictures .note { margin: 8px 0 0; }
+/* With no video listed, the pictures come straight under the header. */
+#list:empty { display: none; }
+#list:empty ~ #empty[hidden] ~ .pictures { border-top: 0; }

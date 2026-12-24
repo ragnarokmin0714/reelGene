@@ -4,6 +4,7 @@
 // previews and other versions of it are set apart (`arrange`); links found
 // on pages the tab showed before are set apart too (`byPage`).
 
+import { pictures } from "./pictures.js";
 import {
   arrange,
   awaitedToken,
@@ -169,6 +170,7 @@ async function main() {
   show(links);
   showEarlier(earlier);
   $("empty").hidden = links.length > 0;
+  pictures({ api, t, ask, tab }).catch(console.error);
   const hello = await ask({ cmd: "hello" });
   showStatus(hello);
   const newest = links

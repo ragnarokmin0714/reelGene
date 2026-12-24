@@ -31,5 +31,15 @@
   "versionNote": { "message": "上面那部影片的另一個畫質或版本" },
   "earlierTitle": { "message": "這個分頁之前的網頁找到的（$COUNT$）", "placeholders": { "count": { "content": "$1" } } },
   "live": { "message": "直播" },
-  "awaiting": { "message": "這一頁是 reelgene 開的：找到的影片會自動送到 reelgene 的清單。" }
+  "awaiting": { "message": "這一頁是 reelgene 開的：找到的影片會自動送到 reelgene 的清單。" },
+  "findPictures": { "message": "列出這篇貼文的圖片" },
+  "picturesHelp": { "message": "網頁已載入的圖片。貼文還有其他張的話，在網頁上往後滑過一遍，再打開這裡就會補上。" },
+  "picturesNone": { "message": "這裡沒找到貼文的圖片。請先點進那篇貼文，等圖片顯示出來，再打開這裡。" },
+  "pictureAside": { "message": "會連到其他網頁的圖片（$COUNT$）", "placeholders": { "count": { "content": "$1" } } },
+  "pictureLabel": { "message": "第 $COUNT$ 張圖片", "placeholders": { "count": { "content": "$1" } } },
+  "downloadPictures": { "message": "下載圖片（$COUNT$）", "placeholders": { "count": { "content": "$1" } } },
+  "tickAll": { "message": "全選" },
+  "tickNone": { "message": "全不選" },
+  "tooManyPictures": { "message": "一次送不了這麼多：先取消勾選一些，剩下的下一次再送。" },
+  "postOpenedNote": { "message": "reelgene 已跳出視窗：確認名稱和資料夾後按加入。圖片會一張一張下載，中間隔幾秒。" }
 }

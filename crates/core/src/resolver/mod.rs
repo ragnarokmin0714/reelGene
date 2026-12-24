@@ -20,6 +20,7 @@ pub mod direct;
 mod extra;
 pub mod page;
 pub mod pasted;
+pub mod post;
 mod title;
 pub mod ytdlp;
 
@@ -60,7 +61,8 @@ impl Discovered {
     }
 
     /// Name it; a single video's episode takes the name too, or its file
-    /// would keep the one guessed from the link.
+    /// would keep the one guessed from the link, and so do a post's items
+    /// named after it.
     pub fn retitle(&mut self, title: String) {
         retitle(&mut self.title, &mut self.episodes, title);
     }
@@ -82,7 +84,17 @@ pub(crate) fn retitle(title: &mut String, episodes: &mut [EpisodeRef], new: Stri
     {
         ep.title.clone_from(&new);
     }
+    for ep in episodes {
+        if ep.title == item_title(title, ep.index) {
+            ep.title = item_title(&new, ep.index);
+        }
+    }
     *title = new;
+}
+
+/// What a post's items are called: the post's name and their number.
+fn item_title(post: &str, index: i64) -> String {
+    format!("{post} #{index}")
 }
 
 #[derive(Debug, Clone)]
@@ -330,6 +342,15 @@ pub trait Resolver: Send + Sync {
     fn links_expire(&self) -> bool {
         false
     }
+
+    /// Seconds to pause between two of its items, `[least, most]`, when its
+    /// site is to be asked no faster than a person would: one item at a time,
+    /// even with no pacing set (`EngineConfig::pace`, which goes before this).
+    /// A refusal (401, 403, 410, 429) is then the site's answer: the link is
+    /// not asked for again, and the job's other items are not asked for.
+    fn gentle(&self) -> Option<[u8; 2]> {
+        None
+    }
 }
 
 /// Every resolver compiled into this build.
@@ -351,6 +372,7 @@ impl Registry {
         registry.add(Box::new(direct::Direct));
         registry.add(Box::new(page::Page));
         registry.add(Box::new(pasted::Pasted));
+        registry.add(Box::new(post::Post));
         registry.add_fallback(page::ID);
         registry
     }

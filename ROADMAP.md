@@ -53,16 +53,14 @@ Release candidates (`v0.1.0-rc.N`) are published as pre-releases to try;
 
 ## Next
 
-- **Picture posts** from sites: a site resolver that finds a post's
-  pictures. What they need is in place (2026-12-05): `ItemKind::Picture` on
-  each item, pictures saved by their bytes' format, posts called pictures
-  or items and named as posts in the window and the command line.
+- **Picture posts**: done 2026-12-24 through the browser extension, which
+  lists the pictures of the post the user has open. Owed: a try in the
+  user's own browser on real sites, whose pages may hide pictures where the
+  extension does not look (CSS backgrounds, shadow roots, frames).
 - **Cookies for resolvers**: done 2026-12-05 (`Ctx::cookie_header`; the
   page resolver reads a page signed in when it shows no video without). On
   Linux the jar is a file only the user can read; the system keyring
   (Secret Service) would be better where one runs.
-- The resolvers that find such posts live on the private branch, as all
-  site resolvers do.
 
 ## Held
 

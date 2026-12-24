@@ -7,12 +7,14 @@ use reelgene_app::format;
 use reelgene_app::handoff::{self, Given, Reply, Valid};
 use reelgene_app::places::Places;
 use reelgene_app::settings::Settings;
+use reelgene_app::to_name::Kept;
 use reelgene_core::engine::{
     Command, Engine, EpisodeId, Event, JobId, JobView, Notice, Status, Target,
 };
 use reelgene_core::http::Http;
 use reelgene_core::net;
 use reelgene_core::resolver::Items;
+use reelgene_core::store::NewJob;
 use reelgene_core::tools::{self as yt, YtDlpTool};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
@@ -377,7 +379,22 @@ fn take_handed(app: &App, engine: &Engine) -> Option<Handed> {
         app.settings.quality(),
         Arc::new(app.settings.clone()),
     );
+    let place = (out.clone(), Arc::clone(&settings));
     let handler: handoff::Handler = Arc::new(move |request| match request {
+        Valid::Post(post) => {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let job = job_of_post(post, place.0.clone(), &place.1);
+            let (engine, tx) = (engine.clone(), tx.clone());
+            tokio::spawn(async move {
+                let title = job.title.clone();
+                let result = engine.add(job).await;
+                let _ = tx.send(match result {
+                    Ok(id) => Ok(format!("queued [{}] {title}", id.0)),
+                    Err(e) => Err(format!("{title}: {e}")),
+                });
+            });
+            Reply::ok()
+        }
         Valid::Show => Reply::refused("it runs in a terminal and has no window to show"),
         // Only the window opens pages in the browser and waits for them.
         Valid::Offer(_) => Reply::refused("it runs in a terminal and waits for no page"),
@@ -424,9 +441,13 @@ fn take_handed(app: &App, engine: &Engine) -> Option<Handed> {
             // to name (`to_name`): queued as they are, as one sent now is.
             let waiting = reelgene_app::to_name::waiting(&app.places.data_dir);
             if !waiting.is_empty() {
-                let (files, links): (Vec<_>, Vec<_>) = waiting.into_iter().unzip();
-                handler(Valid::Download(links));
-                files.iter().for_each(|f| reelgene_app::to_name::done(f));
+                for (file, kept) in waiting {
+                    handler(match kept {
+                        Kept::Link(link) => Valid::Download(vec![link]),
+                        Kept::Post(post) => Valid::Post(post),
+                    });
+                    reelgene_app::to_name::done(&file);
+                }
             }
             Some(Handed { results, reading })
         }
@@ -435,6 +456,18 @@ fn take_handed(app: &App, engine: &Engine) -> Option<Handed> {
             None
         }
     }
+}
+
+/// The job a post's pictures make, as the settings name and place it.
+pub fn post_job(app: &App, post: handoff::Post) -> NewJob {
+    job_of_post(post, app.download_dir(), &app.settings)
+}
+
+fn job_of_post(post: handoff::Post, out: PathBuf, settings: &Settings) -> NewJob {
+    let (page, found) = post.discovery();
+    let mut job = found.into_job(page, out);
+    job.template = settings.template_for(job.is_single()).to_owned();
+    job
 }
 
 /// The next handed-over result; never, when nothing can be handed over.

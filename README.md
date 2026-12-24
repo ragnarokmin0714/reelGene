@@ -22,6 +22,10 @@ network or leaving it overnight, and pick up where they stopped.
   and video files the page you are watching loads, and sends the one you
   pick to reelgene with the page's title and the Referer its server checks
   (see [The browser extension](#the-browser-extension)).
+- **The pictures of a post**: open the post, and the extension lists its
+  pictures at their largest, a carousel's as you go through it. Tick the
+  ones you want; they are saved in one folder, in the post's order (see
+  [A post's pictures](#a-posts-pictures)).
 - **Pages that name their video**: give reelgene the page's address. A
   video in the page's player is found directly; one named only in the
   page's scripts is found too, after each playlist there is measured, and
@@ -309,6 +313,28 @@ cannot be downloaded this way.
 Signed links can expire within minutes: send a link while the page is
 playing. DRM-protected video is refused, as everywhere in reelgene.
 
+### A post's pictures
+
+Open the post itself, click the extension's button and choose **List this
+post's pictures**. It lists what the page has loaded, each at the largest
+size the page names; avatars and other small pictures are left out, and
+pictures that lead to other posts are folded away, unticked. Many carousels
+load only the next picture or two: go through the post on the page, then
+click the button again, and those you passed have been added in order. Tick
+the ones you want and choose **Download pictures**. reelgene comes to the
+front with their names and folder; nothing is downloaded until you add them
+there.
+
+The extension reads one page, the one you have open, and only after you ask;
+it does not scroll, turn pages or open others, and reelgene never signs in
+for it. The pictures download one at a time with a pause of one to four
+seconds (or the pause set in Settings → Connections), and before other
+waiting downloads, since their links expire. If the site refuses one, the
+rest of that post is not asked for: go back to the post and list its pictures
+again. Videos in a post are found as any video is, by playing them. Many
+sites' terms do not allow saving what others posted, or automated downloads:
+keep to what you may keep.
+
 ## Pages without a resolver
 
 Add a video page that no resolver knows, and reelgene first reads the page
@@ -497,7 +523,9 @@ folder appears as `~`; read it before sending it anyway.
   Messaging (the browser starts reelgene and passes messages over a pipe),
   which only this extension may use; never a local network port. It sends a
   link, the page's title, and the `Referer` and `Origin` of the request, and
-  only when you click; cookies and sign-in headers stay in the browser.
+  only when you click; cookies and sign-in headers stay in the browser. It
+  reads a page's pictures only after you ask for them there, and goes on
+  noting new ones in that page for half an hour.
 - **Cookies** you import are kept like passwords and used only when a
   video asks to sign in: by yt-dlp, or for the page of that site (see
   [Videos that need signing in](#videos-that-need-signing-in)).

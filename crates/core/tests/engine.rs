@@ -2644,6 +2644,72 @@ async fn a_pasted_playlist_starts_before_the_queue_and_beside_a_long_download() 
     );
 }
 
+fn put_pictures(cdn: &FakeCdn, n: usize) {
+    for i in 1..=n {
+        cdn.serve(
+            &format!("/p/{i}.jpg"),
+            b"\xff\xd8\xff\xe0picture".as_slice(),
+        );
+    }
+}
+
+/// A post of `n` pictures, as the extension sends one.
+async fn add_post(h: &Harness, cdn: &FakeCdn, n: usize) -> Vec<EpisodeId> {
+    use reelgene_core::resolver::post::{self, Picture};
+    let pictures = (1..=n).map(|i| {
+        let path = format!("/p/{i}.jpg");
+        Picture {
+            url: cdn.url(&format!("{path}?sig=a")),
+            headers: vec![("Referer".into(), "https://site.example/".into())],
+        }
+    });
+    let found = post::discovery("Spring", pictures.collect());
+    let job = found.into_job(cdn.url("/post/1"), h.out());
+    let id = h.engine.add(job).await.unwrap();
+    let jobs = h.engine.snapshot().await.unwrap();
+    let job = jobs.iter().find(|j| j.id == id).unwrap();
+    job.episodes.iter().map(|e| e.id).collect()
+}
+
+#[tokio::test]
+async fn a_posts_pictures_come_one_at_a_time_with_a_pause_unasked() {
+    let cdn = FakeCdn::start().await;
+    let mut h = harness("post").await;
+    put_pictures(&cdn, 2);
+    let ids = add_post(&h, &cdn, 2).await;
+    let began = std::time::Instant::now();
+    for (id, name) in ids
+        .into_iter()
+        .zip(["01 Spring #1.jpg", "02 Spring #2.jpg"])
+    {
+        assert_eq!(h.done(id).await, h.out().join("Spring").join(name));
+    }
+    let took = began.elapsed();
+    assert!(took >= Duration::from_millis(900), "paused {took:?}");
+    let hits = cdn.hits("/p/2.jpg");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].headers["referer"], "https://site.example/");
+}
+
+#[tokio::test]
+async fn a_refused_picture_ends_its_post_and_nothing_more_is_asked_for() {
+    for status in [403, 429] {
+        let cdn = FakeCdn::start().await;
+        let mut h = harness("post-refused").await;
+        put_pictures(&cdn, 3);
+        cdn.fail("/p/1.jpg", (0..9).map(|_| Fault::Status(status, None)));
+        let ids = add_post(&h, &cdn, 3).await;
+        for id in ids {
+            let why = h.failed(id).await;
+            assert!(why.contains(&status.to_string()), "{why}");
+        }
+        // 429 is asked again by the client itself, as often as it is set to.
+        let tries = if status == 429 { 2 } else { 1 };
+        assert_eq!(cdn.hits("/p/1.jpg").len(), tries);
+        assert!(cdn.hits("/p/2.jpg").is_empty() && cdn.hits("/p/3.jpg").is_empty());
+    }
+}
+
 #[tokio::test]
 async fn a_finished_file_is_renamed_in_its_folder_never_over_another() {
     let cdn = FakeCdn::start().await;

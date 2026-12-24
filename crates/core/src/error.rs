@@ -114,6 +114,17 @@ impl Error {
         }
     }
 
+    /// The server's no, to this link or to so many requests.
+    pub fn is_refusal(&self) -> bool {
+        matches!(
+            self,
+            Error::Status {
+                status: 401 | 403 | 410 | 429,
+                ..
+            }
+        )
+    }
+
     /// What a signed URL past its expiry answers. Re-resolving gets a fresh one.
     /// A web page in place of a segment counts too: a fresh URL is the
     /// likeliest cure, and three tries the limit.

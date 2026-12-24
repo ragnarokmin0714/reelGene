@@ -695,7 +695,10 @@ fn the_extension_queues_links_with_the_referer_they_need() {
     );
     let kept = reelgene_app::to_name::waiting(home.path());
     assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].1.title.as_deref(), Some("A Page"));
+    let reelgene_app::to_name::Kept::Link(link) = &kept[0].1 else {
+        panic!("{kept:?}")
+    };
+    assert_eq!(link.title.as_deref(), Some("A Page"));
     // What the browser cannot show is in the log, the link's secret not.
     let log = home.log();
     assert!(log.contains("started by the browser as "), "{log}");
@@ -944,6 +947,89 @@ fn a_window_older_than_download_gets_the_links_the_old_way() {
         panic!("{seen:?}")
     };
     assert_eq!(links[0].title.as_deref(), Some("A Page"));
+}
+
+fn post_message(base: &str) -> serde_json::Value {
+    let picture = |n: u32| {
+        serde_json::json!({
+            "url": format!("{base}/referer/p/{n}.jpg?sig=abc"),
+            "referer": "https://site.example/",
+        })
+    };
+    serde_json::json!({ "v": 1, "cmd": "post",
+        "page": format!("{base}/post/1"),
+        "title": "Spring",
+        "links": [picture(1), picture(2)],
+    })
+}
+
+#[test]
+fn a_posts_pictures_wait_for_the_next_start_and_land_in_its_folder() {
+    let picture = |n: u8| [b"\xff\xd8\xff\xe0".as_slice(), &[n]].concat();
+    let base = serve(HashMap::from([
+        ("/referer/p/1.jpg", picture(1)),
+        ("/referer/p/2.jpg", picture(2)),
+    ]));
+    let home = Home::new("native-post");
+    let (out, answers) = as_browser(&home, EXTENSION, &[post_message(&base)]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(
+        answers[0],
+        serde_json::json!({ "ok": true, "running": false, "waiting": 1, "starting": false })
+    );
+    let log = home.log();
+    assert!(
+        log.contains(&format!(
+            "post of 2 picture(s), the first {base}/referer/p/1.jpg?…: 1 kept"
+        )),
+        "{log}"
+    );
+    assert!(!log.contains("sig=abc"), "{log}");
+
+    // Refused without the Referer the extension saw.
+    let out = home.run(&["run"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let folder = home.path().join("downloads").join("Spring");
+    for (n, name) in [(1, "01 Spring #1.jpg"), (2, "02 Spring #2.jpg")] {
+        let got = std::fs::read(folder.join(name));
+        assert_eq!(got.unwrap_or_default(), picture(n), "{}", text(&out));
+    }
+    assert!(reelgene_app::to_name::waiting(home.path()).is_empty());
+}
+
+#[test]
+fn a_post_reaches_the_reelgene_running_and_an_older_one_is_said_to_be() {
+    use reelgene_app::handoff::{self, Handler, NOT_A_REQUEST, Reply, Valid};
+    use std::sync::{Arc, Mutex};
+    for older in [false, true] {
+        let home = Home::new(&format!("native-post-{older}"));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _instance = reelgene_app::instance::Instance::acquire(home.path()).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let handler: Handler = Arc::new(move |request| {
+            log.lock().unwrap().push(request);
+            match older {
+                true => Reply::refused(NOT_A_REQUEST),
+                false => Reply::ok(),
+            }
+        });
+        let endpoint = handoff::endpoint(home.path()).unwrap();
+        handoff::serve(rt.handle(), &endpoint, handler).unwrap();
+        let (_, answers) = as_browser(&home, EXTENSION, &[post_message("https://cdn.example")]);
+        let seen = seen.lock().unwrap().clone();
+        let [Valid::Post(post)] = seen.as_slice() else {
+            panic!("asked once, for a post: {seen:?}")
+        };
+        assert_eq!(post.pictures.len(), 2);
+        assert_eq!(answers[0]["ok"], !older, "{answers:?}");
+        if older {
+            let why = answers[0]["error"].as_str().unwrap();
+            assert!(why.contains("older version"), "{why}");
+        } else {
+            assert_eq!(answers[0]["queued"], 2);
+        }
+    }
 }
 
 #[test]

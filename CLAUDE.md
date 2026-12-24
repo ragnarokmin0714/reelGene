@@ -530,6 +530,35 @@ source may not lead into private addresses: redirects (reqwest policy),
 variant, segment and key URLs, and a resolver's output are all checked with
 `net::may_follow`. A link the user adds to their own NAS may go anywhere.
 
+**A post's pictures** (2026-12-24, my proposal, Roger's go-ahead). The
+extension lists them, not a resolver: the browser has the post open, signed in
+or not, so reelgene needs no session and no page reader per site. Nothing is
+crawled: one open page, asked for by the user, no scrolling or paging for
+them, no profile. `collect.js` is injected by the popup (`scripting`), a plain
+script (the browser injects no modules) whose pure functions `node --test`
+reads off `globalThis.reelgenePictures`. It stays in the page with a
+`MutationObserver`, as a carousel holds about three pictures at a time, and
+`merge` puts new ones beside their neighbours. The post is the topmost
+dialog with pictures, else the `<article>` most in view, else the page; a
+picture whose link leads to another page is a thumbnail (`leadsAway`),
+except where the link is a picture file, which is then taken. `keyOf`
+makes sizes and CDN edges of one picture one entry; `postOf` ignores what
+only counts slides; a site may change its address before its pictures, so
+the last post's are kept only while still shown (`before`). `refererFor`
+gives the Referer the browser sent by the policy in force, never more. The
+message is `post`, whole or refused (`postMessage`: some left out unsaid
+would pass for all), handed on as `handoff::Request::Post`; an older window
+says `NOT_A_REQUEST`, and the popup says so instead of queueing a hundred
+downloads. The window opens the picker; a closed reelgene keeps the post in
+`to_name` (`Keep`). `resolver/post.rs` holds each address in the item's hint.
+It is `links_expire` and `gentle`: one item a site at a time with 1–4 s
+between (the user's own pacing goes first), and a refusal (401, 403, 410,
+429) is neither resolved again nor followed by the job's other items. Items
+are titled `<post> #<n>` and renamed with it (`retitle`). Run in Chromium
+147 on made-up pages on 2026-12-24 (carousel, address changes, 40 pictures
+without an `<article>`, the files byte for byte); never on a real site nor
+in Firefox.
+
 **Checking what is saved.** A segment or file whose first bytes are a web
 page, JSON or XML (`mux::looks_like_text`; only clear text, since every media
 container starts with binary) is `Error::NotMedia`. It counts as an expired

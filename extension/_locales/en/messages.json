@@ -31,5 +31,15 @@
   "versionNote": { "message": "another quality or version of the video above" },
   "earlierTitle": { "message": "Found on pages this tab showed before ($COUNT$)", "placeholders": { "count": { "content": "$1" } } },
   "live": { "message": "live" },
-  "awaiting": { "message": "reelgene opened this page: videos found here are sent to its list by themselves." }
+  "awaiting": { "message": "reelgene opened this page: videos found here are sent to its list by themselves." },
+  "findPictures": { "message": "List this post's pictures" },
+  "picturesHelp": { "message": "Pictures the page has loaded. If the post has more, go through them on the page, then open this again: they are added." },
+  "picturesNone": { "message": "No picture of a post found here. Open the post itself, let its picture load, then open this again." },
+  "pictureAside": { "message": "Pictures that lead to other pages ($COUNT$)", "placeholders": { "count": { "content": "$1" } } },
+  "pictureLabel": { "message": "Picture $COUNT$", "placeholders": { "count": { "content": "$1" } } },
+  "downloadPictures": { "message": "Download pictures ($COUNT$)", "placeholders": { "count": { "content": "$1" } } },
+  "tickAll": { "message": "Select all" },
+  "tickNone": { "message": "Select none" },
+  "tooManyPictures": { "message": "Too many for one go: untick some, then send the rest after." },
+  "postOpenedNote": { "message": "reelgene opened its window: check the name and folder there and add them. They download one at a time, a few seconds apart." }
 }

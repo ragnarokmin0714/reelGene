@@ -293,6 +293,25 @@ export function sent(reply) {
   return reply.running ? ["added", "openedNote"] : ["queued", "queuedNote"];
 }
 
+// Pictures one post may bring (`handoff::MAX_PICTURES`).
+export const MAX_PICTURES = 100;
+
+/// The message that hands a post's picked pictures to reelgene, or `null`
+/// when they are more than one message holds: all of them, or none, as a
+/// post with some left out unsaid would pass for whole.
+export function postMessage(page, title, pictures) {
+  const links = pictures.map((p) => ({ url: p.url, referer: p.referer }));
+  if (links.length > MAX_PICTURES || fitting(links).length < links.length) return null;
+  return { cmd: "post", page, title: title ? title.slice(0, MAX_TITLE) : undefined, links };
+}
+
+/// As `sent`, for a post's pictures: the window shows them before they are
+/// queued.
+export function sentPost(reply) {
+  const [label, note] = sent(reply);
+  return [label, note === "openedNote" ? "postOpenedNote" : note];
+}
+
 // reelgene's version as the manifest spells it (`browser::extension_version`):
 // a release candidate's number fourth, any other suffix dropped. The popup
 // compares it with its own, to tell an extension left unreloaded after

@@ -60,6 +60,9 @@ pub enum Request {
     /// window to be named, queued only once confirmed there. A reelgene
     /// older than this refuses it, and the host hands them over with `take`.
     Download { links: Vec<Given> },
+    /// Pictures of a post, picked in the browser extension: one job, shown
+    /// in the window first. A reelgene older than this refuses it.
+    Post(GivenPost),
     /// What the browser extension found on a page this reelgene opened and
     /// waits for (`awaiting.rs`): listed for the user, not read.
     Offer {
@@ -80,6 +83,16 @@ pub struct Given {
     /// Sent with every request for it (a Referer, typically); kept with the job.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<(String, String)>,
+}
+
+/// A post's pictures as handed over, in the post's order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GivenPost {
+    /// The post's own address: where the job came from.
+    pub page: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub pictures: Vec<Given>,
 }
 
 impl Given {
@@ -114,7 +127,35 @@ pub enum Valid {
     Add(Vec<Link>),
     /// To be named in the window first (`Request::Download`).
     Download(Vec<Link>),
+    Post(Post),
     Offer(Offer),
+}
+
+/// A post's pictures that passed the checks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Post {
+    pub page: Url,
+    pub title: Option<String>,
+    pub pictures: Vec<Link>,
+}
+
+/// Pictures a post may bring; as many as one message has room for.
+pub const MAX_PICTURES: usize = 100;
+
+impl Post {
+    /// Where it came from, and its pictures as a link's discovery gives a
+    /// series: named after the page, else its site.
+    pub fn discovery(self) -> (Url, reelgene_core::engine::Discovery) {
+        use reelgene_core::resolver::post::{self, Picture};
+        let site = || self.page.host_str().unwrap_or("post").to_owned();
+        let title = self.title.clone().unwrap_or_else(site);
+        let pictures = self.pictures.into_iter().map(|p| Picture {
+            url: p.url,
+            headers: p.headers,
+        });
+        let found = post::discovery(&title, pictures.collect());
+        (self.page, found)
+    }
 }
 
 /// Links found on an awaited page, for the token it was opened with.
@@ -191,6 +232,7 @@ pub fn parse(line: &[u8]) -> Result<Valid, String> {
         Request::Add { urls } => (urls.into_iter().map(Given::plain).collect(), false),
         Request::Take { links } => (links, false),
         Request::Download { links } => (links, true),
+        Request::Post(post) => return check_post(post).map(Valid::Post),
         Request::Offer {
             token,
             title,
@@ -238,6 +280,27 @@ pub fn check_offer(
         token,
         title,
         links,
+    })
+}
+
+/// A post's checks: its page and every picture pass as any link does.
+pub fn check_post(given: GivenPost) -> Result<Post, String> {
+    if given.pictures.is_empty() || given.pictures.len() > MAX_PICTURES {
+        return Err(format!("between 1 and {MAX_PICTURES} pictures, please"));
+    }
+    let page = check_link(Given {
+        title: given.title,
+        ..Given::plain(given.page)
+    })?;
+    let pictures = given
+        .pictures
+        .into_iter()
+        .map(check_link)
+        .collect::<Result<_, _>>()?;
+    Ok(Post {
+        page: page.url,
+        title: page.title,
+        pictures,
     })
 }
 
@@ -549,6 +612,54 @@ mod tests {
     }
 
     #[test]
+    fn a_post_is_taken_whole_or_refused() {
+        let picture = |url: &str| Given::plain(url);
+        let line = |post: GivenPost| {
+            let request = Request::Post(post);
+            serde_json::to_vec(&Envelope {
+                v: VERSION,
+                request,
+            })
+            .unwrap()
+        };
+        let post = |pictures: Vec<Given>| GivenPost {
+            page: "https://site.example/p/1".into(),
+            title: None,
+            pictures,
+        };
+        let good = post(vec![
+            picture("https://cdn.example/2.jpg"),
+            picture("https://cdn.example/1.jpg"),
+        ]);
+        let Ok(Valid::Post(got)) = parse(&line(good)) else {
+            panic!("refused")
+        };
+        let (page, found) = got.discovery();
+        assert_eq!(page.as_str(), "https://site.example/p/1");
+        assert_eq!(found.found.title, "site.example", "no title: its site");
+        assert_eq!(
+            found.found.episodes[0].hint["url"],
+            "https://cdn.example/2.jpg"
+        );
+
+        let bad = [
+            post(Vec::new()),
+            post(vec![picture("https://cdn.example/1.jpg"); MAX_PICTURES + 1]),
+            post(vec![
+                picture("https://cdn.example/1.jpg"),
+                picture("file:///etc/passwd"),
+            ]),
+            GivenPost {
+                page: "about:blank".into(),
+                ..post(vec![picture("https://cdn.example/1.jpg")])
+            },
+        ];
+        for post in bad {
+            assert!(parse(&line(post)).is_err());
+        }
+    }
+
+    #[test]
     fn an_offer_needs_a_token_as_issued_and_links_that_pass() {
         let token = "0123456789abcdef0123456789abcdef";
         let ok = parse(&line(&format!(
@@ -684,7 +795,7 @@ lines"}]}"#,
             log.lock().unwrap().push(v.clone());
             match v {
                 Valid::Show | Valid::Offer(_) => Reply::refused("no window here"),
-                Valid::Add(_) | Valid::Download(_) => Reply::ok(),
+                Valid::Add(_) | Valid::Download(_) | Valid::Post(_) => Reply::ok(),
             }
         });
         serve(&tokio::runtime::Handle::current(), &ep, handler).unwrap();

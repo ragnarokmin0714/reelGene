@@ -1009,14 +1009,18 @@ impl Scheduler {
                 return;
             }
         };
-        if let Some([least, most]) = self.pace
-            && let Some(site) = site(&self.jobs, &slot.rec)
+        let (job, gentle) = (slot.rec.job, self.gentle(id));
+        if let Some([least, most]) = self.pace.or(gentle)
+            && let Some(site) = self.site(id)
         {
             let (least, most) = (least.min(most), least.max(most));
             let secs = f64::from(least) + f64::from(most - least) * crate::http::jitter();
             let at = tokio::time::Instant::now() + Duration::from_secs_f64(secs);
             self.next_start.insert(site, at);
         }
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return;
+        };
         match (then, result) {
             (Then::Remove { delete_output }, result) => {
                 if let Ok(output) = result {
@@ -1030,8 +1034,24 @@ impl Scheduler {
             }
             (Then::Pause, Err(_)) => self.set_state(id, EpisodeState::Paused, None).await,
             (Then::Requeue, Err(_)) | (Then::Finish, Err(Error::Cancelled)) => {
-                let job = slot.rec.job;
                 self.status(job, id, Status::Queued);
+            }
+            // The site said no: its answer to the job's other items too,
+            // which are not asked for (`Resolver::gentle`).
+            (Then::Finish, Err(e)) if gentle.is_some() && e.is_refusal() => {
+                let why = Failure::from(&e);
+                let mut refused = vec![id];
+                refused.extend(self.matching(Target::Job(job)).into_iter().filter(|other| {
+                    let s = &self.slots[other];
+                    *other != id
+                        && s.rec.state == EpisodeState::Queued
+                        && matches!(s.run, Run::Idle)
+                }));
+                for id in refused {
+                    self.batch.failed += 1;
+                    self.set_state(id, EpisodeState::Failed, Some(why.clone()))
+                        .await;
+                }
             }
             (Then::Finish, Err(e)) => {
                 let delay = self.retry_delays.get(slot.retries).copied();
@@ -1069,15 +1089,12 @@ impl Scheduler {
         let mut room_urgent = (self.max + 1).saturating_sub(active);
         let now = tokio::time::Instant::now();
         // Paced sites with an item running wait for it.
-        let mut busy: HashSet<String> = match self.pace {
-            Some(_) => self
-                .slots
-                .values()
-                .filter(|s| matches!(s.run, Run::Running { .. }))
-                .filter_map(|s| site(&self.jobs, &s.rec))
-                .collect(),
-            None => HashSet::new(),
-        };
+        let mut busy: HashSet<String> = self
+            .slots
+            .iter()
+            .filter(|(id, s)| matches!(s.run, Run::Running { .. }) && self.paced(**id))
+            .filter_map(|(id, _)| self.site(*id))
+            .collect();
         let mut ready = Vec::new();
         let mut earliest: Option<tokio::time::Instant> = None;
         // Links that expire first, then the order they were added in.
@@ -1085,16 +1102,15 @@ impl Scheduler {
             .slots
             .iter()
             .filter(|(_, s)| s.rec.state == EpisodeState::Queued && matches!(s.run, Run::Idle))
-            .map(|(id, s)| (*id, self.urgent(s)))
+            .map(|(id, _)| (*id, self.resolver(*id).is_some_and(|r| r.links_expire())))
             .collect();
         waiting.sort_by_key(|&(id, urgent)| (!urgent, id));
         for (id, urgent) in waiting {
             if room_urgent == 0 || (!urgent && room == 0) {
                 break;
             }
-            let s = &self.slots[&id];
-            if self.pace.is_some()
-                && let Some(site) = site(&self.jobs, &s.rec)
+            if self.paced(id)
+                && let Some(site) = self.site(id)
             {
                 if busy.contains(&site) {
                     continue;
@@ -1122,12 +1138,26 @@ impl Scheduler {
         }
     }
 
-    /// Whether the episode's links expire (`Resolver::links_expire`).
-    fn urgent(&self, s: &Slot) -> bool {
-        self.jobs
-            .get(&s.rec.job)
-            .and_then(|j| self.sh.registry.get(&j.resolver))
-            .is_some_and(|r| r.links_expire())
+    fn job_of(&self, id: EpisodeId) -> Option<&JobRecord> {
+        self.jobs.get(&self.slots.get(&id)?.rec.job)
+    }
+
+    fn resolver(&self, id: EpisodeId) -> Option<&dyn Resolver> {
+        self.sh.registry.get(&self.job_of(id)?.resolver)
+    }
+
+    /// The pause its resolver wants with none set (`Resolver::gentle`).
+    fn gentle(&self, id: EpisodeId) -> Option<[u8; 2]> {
+        self.resolver(id)?.gentle()
+    }
+
+    fn paced(&self, id: EpisodeId) -> bool {
+        self.pace.is_some() || self.gentle(id).is_some()
+    }
+
+    /// What pacing goes by: the host the job came from.
+    fn site(&self, id: EpisodeId) -> Option<String> {
+        net::host_key(&self.job_of(id)?.source)
     }
 
     fn spawn(&mut self, id: EpisodeId) {
@@ -1393,10 +1423,6 @@ fn stop(slot: &mut Slot, next: Then) {
 }
 
 /// The site an episode comes from, for pacing: its job's source host.
-fn site(jobs: &BTreeMap<JobId, JobRecord>, ep: &EpisodeRecord) -> Option<String> {
-    jobs.get(&ep.job).and_then(|j| net::host_key(&j.source))
-}
-
 fn status_of(slot: &Slot) -> Status {
     match &slot.run {
         Run::Running { .. } => Status::Downloading,

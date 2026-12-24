@@ -2575,6 +2575,44 @@ fn the_extensions_download_opens_a_window_to_name_the_video() {
     );
 }
 
+#[test]
+fn a_posts_pictures_open_the_picker_and_become_one_job() {
+    use reelgene_app::handoff::{Given, GivenPost, Valid, check_post};
+    use reelgene_app::to_name::{self, Keep};
+    use reelgene_core::resolver::Items;
+    let env = env("post");
+    let d = desktop(&env, english(), false);
+    let post = |title: &str| GivenPost {
+        page: "https://site.example/p/1".into(),
+        title: Some(title.into()),
+        pictures: (1..=3)
+            .map(|n| Given::plain(format!("https://cdn.example/{n}.jpg")))
+            .collect(),
+    };
+    assert!(d.handoff()(Valid::Post(check_post(post("Spring")).unwrap())).ok);
+    assert!(d.wait_for_tray(), "with no window open, one opens");
+    let mut h = open(Arc::clone(&d));
+    let title = (EN.pick_title)(Items::Pictures);
+    until(&mut h, "the picker", |h| h.query_by_label(title).is_some());
+    assert!(env.rt.block_on(env.engine.snapshot()).unwrap().is_empty());
+    h.get_by_label_contains("Spring #2").click();
+    settle(&mut h);
+    h.get_by_label(&(EN.add_n)(2, Items::Pictures)).click();
+    settle(&mut h);
+    let jobs = queued(&env, 1);
+    let titles: Vec<&str> = jobs[0].episodes.iter().map(|e| e.title.as_str()).collect();
+    assert_eq!(titles, ["Spring #1", "Spring #3"]);
+    assert_eq!(jobs[0].items, Items::Pictures);
+
+    // One sent while reelgene was closed opens the same.
+    to_name::keep(&env.dir, &[Keep::Post(post("Autumn"))]).unwrap();
+    d.read_kept();
+    until(&mut h, "the second picker", |h| {
+        h.query_by_label_contains("Autumn #3").is_some()
+    });
+    assert!(to_name::waiting(&env.dir).is_empty());
+}
+
 /// Sent while reelgene was closed (the native host kept it and started
 /// reelgene): the window opens on it as on one sent now, the file goes once
 /// that window closes, and reading the folder again opens no second one.
@@ -2592,7 +2630,10 @@ fn a_video_sent_while_closed_opens_its_naming_window_when_reelgene_starts() {
     };
     to_name::keep(
         &env.dir,
-        &[sent("《My Show》第7集"), sent("《My Show》第8集")],
+        &[
+            to_name::Keep::Link(sent("《My Show》第7集")),
+            to_name::Keep::Link(sent("《My Show》第8集")),
+        ],
     )
     .unwrap();
     d.read_kept();

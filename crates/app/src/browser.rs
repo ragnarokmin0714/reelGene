@@ -22,7 +22,7 @@
 //! Origin its request carried: never cookies or authorization, which stay in
 //! the browser and out of the queue.
 
-use crate::handoff::{self, Given};
+use crate::handoff::{self, Given, GivenPost};
 use crate::platform::{plain, plain_path};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -67,6 +67,8 @@ const FIREFOX_MANIFEST: &[u8] = embed!("manifest.firefox.json");
 const FILES: &[(&str, &[u8])] = &[
     ("background.js", embed!("background.js")),
     ("sniff.js", embed!("sniff.js")),
+    ("collect.js", embed!("collect.js")),
+    ("pictures.js", embed!("pictures.js")),
     ("popup.html", embed!("popup.html")),
     ("popup.css", embed!("popup.css")),
     ("popup.js", embed!("popup.js")),
@@ -662,6 +664,9 @@ mod os {
 pub const MAX_MESSAGE: usize = 64 * 1024;
 /// A page title longer than this is cut: it only names the download.
 const MAX_TITLE: usize = 200;
+/// A post's page often has the whole caption for a title, and the title
+/// names a folder and every picture in it.
+const MAX_POST_TITLE: usize = 60;
 
 /// One message, or `None` when the browser closed the pipe between messages.
 pub fn read_message(r: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
@@ -708,6 +713,12 @@ enum Ask {
     Measure {
         links: Vec<Seen>,
     },
+    Post {
+        page: String,
+        #[serde(default)]
+        title: Option<String>,
+        links: Vec<Seen>,
+    },
     Offer {
         token: String,
         #[serde(default)]
@@ -737,6 +748,8 @@ pub enum Asked {
     Add(Vec<Given>),
     /// How long do these playlists play, and which look like adverts?
     Measure(Vec<handoff::Link>),
+    /// Download these pictures of one post, as one job.
+    Post(GivenPost),
     /// What a tab reelgene opened turned up (`awaiting.rs`), sent by
     /// itself: only for a tab whose address carries reelgene's token.
     Offer(handoff::Offer),
@@ -774,6 +787,19 @@ pub fn parse(message: &[u8]) -> Result<Asked, String> {
                 .map(|seen| handoff::check_link(given(seen)))
                 .collect::<Result<_, _>>()?;
             Ok(Asked::Measure(links))
+        }
+        Ask::Post { page, title, links } => {
+            let title = title.map(|t| {
+                let short: String = one_line(&t).trim().chars().take(MAX_POST_TITLE).collect();
+                short.trim_end().to_owned()
+            });
+            let post = GivenPost {
+                page,
+                title,
+                pictures: links.into_iter().map(given).collect(),
+            };
+            handoff::check_post(post.clone())?;
+            Ok(Asked::Post(post))
         }
         Ask::Offer {
             token,
@@ -858,6 +884,12 @@ fn may_measure(link: &handoff::Link) -> bool {
         .is_none_or(|from| reelgene_core::net::may_follow(&from, &link.url))
 }
 
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 fn given(seen: Seen) -> Given {
     let web = |raw: &str| {
         Url::parse(raw)
@@ -875,12 +907,9 @@ fn given(seen: Seen) -> Given {
     {
         headers.push(("Origin".to_owned(), raw.trim_end_matches('/').to_owned()));
     }
-    let title = seen.title.map(|t| {
-        t.chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .take(MAX_TITLE)
-            .collect::<String>()
-    });
+    let title = seen
+        .title
+        .map(|t| one_line(&t).chars().take(MAX_TITLE).collect());
     Given {
         url: seen.url,
         title,
@@ -1015,6 +1044,32 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_post_brings_its_pictures_under_a_short_name() {
+        let message = |title: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "v": 1, "cmd": "post",
+                "page": "https://site.example/p/1",
+                "title": title,
+                "links": [{
+                    "url": "https://cdn.example/1.jpg?sig=a",
+                    "referer": "https://site.example/",
+                }],
+            }))
+            .unwrap()
+        };
+        let read = |title: &str| match parse(&message(title)) {
+            Ok(Asked::Post(post)) => post,
+            other => panic!("{other:?}"),
+        };
+        let post = read("Spring\nin Kyoto");
+        assert_eq!(post.title.as_deref(), Some("Spring in Kyoto"));
+        assert_eq!(post.pictures[0].headers[0].0, "Referer");
+        // The whole caption, as such pages are titled.
+        let long = read(&"春".repeat(200)).title.unwrap();
+        assert_eq!(long.chars().count(), MAX_POST_TITLE);
     }
 
     #[test]

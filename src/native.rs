@@ -17,9 +17,10 @@
 use crate::cli::{self, AddArgs};
 use reelgene_app::app::{App, OpenError};
 use reelgene_app::browser::{self, Answer, Asked};
-use reelgene_app::handoff::{self, Given, Reply};
+use reelgene_app::handoff::{self, Given, GivenPost, Reply};
 use reelgene_app::instance::{Instance, LockError};
 use reelgene_app::places::Places;
+use reelgene_app::to_name::Keep;
 use reelgene_core::net::redact;
 use std::process::ExitCode;
 
@@ -117,6 +118,15 @@ fn describe(asked: &Asked) -> String {
             "measure {}",
             links(asked.iter().map(|l| redact(&l.url)).collect())
         ),
+        // One address says where they are; a hundred would drown the log.
+        Asked::Post(post) => format!(
+            "post of {} picture(s), the first {}",
+            post.pictures.len(),
+            post.pictures
+                .first()
+                .and_then(|p| url::Url::parse(&p.url).ok())
+                .map_or_else(|| "not a link".into(), |u| redact(&u))
+        ),
         Asked::Offer(offer) => format!(
             "offer {}",
             links(offer.links.iter().map(|l| redact(&l.url)).collect())
@@ -160,6 +170,7 @@ async fn reply(asked: Asked) -> Answer {
         },
         Asked::Add(links) => add(links).await.unwrap_or_else(Answer::refused),
         Asked::Measure(links) => measure(&links).await.unwrap_or_else(Answer::refused),
+        Asked::Post(post) => add_post(post).await.unwrap_or_else(Answer::refused),
         Asked::Offer(offer) => offer_to_window(offer).await.unwrap_or_else(Answer::refused),
     }
 }
@@ -225,10 +236,63 @@ async fn add(links: Vec<Given>) -> Result<Answer, String> {
         return hand_over(&places, links).await;
     }
     if cfg!(feature = "gui") {
-        later(&places, &links, true)
+        later(&places, links.into_iter().map(Keep::Link).collect(), true)
     } else {
         queue(links).await
     }
+}
+
+/// A post's pictures, as one job: to the reelgene running, whose window
+/// shows them first; else kept for the window as links are.
+async fn add_post(post: GivenPost) -> Result<Answer, String> {
+    let places = Places::detect()?;
+    if !running()? {
+        return if cfg!(feature = "gui") {
+            later(&places, vec![Keep::Post(post)], true)
+        } else {
+            queue_post(post).await
+        };
+    }
+    let count = post.pictures.len();
+    let endpoint = handoff::endpoint(&places.data_dir)
+        .ok_or("reelgene is running but cannot be reached from here")?;
+    match handoff::send(&endpoint, &handoff::Request::Post(post.clone())).await {
+        Ok(Reply { ok: true, .. }) => Ok(Answer {
+            ok: true,
+            running: Some(true),
+            queued: Some(count),
+            ..Answer::default()
+        }),
+        // One by one they would be so many downloads, not a post.
+        Ok(Reply { error: Some(e), .. }) if e == handoff::NOT_A_REQUEST => Err(
+            "the reelgene that is open is an older version, which takes no pictures from here: \
+             close it, then try again"
+                .into(),
+        ),
+        Ok(Reply { error, .. }) => Err(error.unwrap_or_else(|| "refused".into())),
+        Err(e) if cfg!(feature = "gui") => {
+            log::warn!("cannot reach the reelgene running ({e}): kept for its window");
+            later(&places, vec![Keep::Post(post)], false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// As `queue`, for a post.
+async fn queue_post(post: GivenPost) -> Result<Answer, String> {
+    let post = handoff::check_post(post)?;
+    let count = post.pictures.len();
+    let app = App::open().await.map_err(String::from)?;
+    let (engine, _) = app.engine(false).await?;
+    let added = engine.add(cli::post_job(&app, post)).await;
+    engine.shutdown().await;
+    added.map_err(|e| e.to_string())?;
+    Ok(Answer {
+        ok: true,
+        running: Some(false),
+        queued: Some(count),
+        ..Answer::default()
+    })
 }
 
 /// To the reelgene running: its window opens to name them. A window older
@@ -245,7 +309,8 @@ async fn hand_over(places: &Places, links: Vec<Given>) -> Result<Answer, String>
         Ok(reply) => reply,
         Err(e) if cfg!(feature = "gui") => {
             log::warn!("cannot reach the reelgene running ({e}): kept for its window");
-            return later(places, &links, false);
+            let links = links.into_iter().map(Keep::Link).collect();
+            return later(places, links, false);
         }
         Err(e) => return Err(e),
     };
@@ -266,8 +331,8 @@ async fn hand_over(places: &Places, links: Vec<Given>) -> Result<Answer, String>
 /// Kept for the window (`to_name`), which is started when `start` and none
 /// runs. `REELGENE_NO_START` keeps them and starts nothing: the tests, which
 /// must not leave windows open.
-fn later(places: &Places, links: &[Given], start: bool) -> Result<Answer, String> {
-    reelgene_app::to_name::keep(&places.data_dir, links)
+fn later(places: &Places, sent: Vec<Keep>, start: bool) -> Result<Answer, String> {
+    reelgene_app::to_name::keep(&places.data_dir, &sent)
         .map_err(|e| format!("cannot keep the links for reelgene: {e}"))?;
     let starting = start
         && std::env::var_os("REELGENE_NO_START").is_none()
@@ -278,7 +343,7 @@ fn later(places: &Places, links: &[Given], start: bool) -> Result<Answer, String
     Ok(Answer {
         ok: true,
         running: Some(!start),
-        waiting: Some(links.len()),
+        waiting: Some(sent.len()),
         starting: Some(starting),
         ..Answer::default()
     })

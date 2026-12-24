@@ -19,6 +19,7 @@ use reelgene_app::handoff::{self, Reply, Valid};
 use reelgene_app::places::Places;
 use reelgene_app::schedule::Schedule;
 use reelgene_app::settings::Settings;
+use reelgene_app::to_name::Kept;
 use reelgene_core::cookies::{self, Summary};
 use reelgene_core::detect::{self, Link, LinkKind};
 use reelgene_core::engine::{Discovery, Engine, EpisodeId, Event, QualityOption, Status};
@@ -598,11 +599,30 @@ impl Desktop {
                 }
                 None => Reply::refused("it is closing"),
             },
+            Valid::Post(post) => match weak.upgrade() {
+                Some(me) => {
+                    show(TrayCmd::Show);
+                    me.pick_pictures(post);
+                    Reply::ok()
+                }
+                None => Reply::refused("it is closing"),
+            },
             Valid::Offer(offer) => match weak.upgrade() {
                 Some(me) => me.offered(offer),
                 None => Reply::refused("it is closing"),
             },
         })
+    }
+
+    /// A post's pictures, already picked in the browser: to the window's
+    /// picker, to be named and placed before they are queued.
+    fn pick_pictures(&self, post: handoff::Post) {
+        let (url, found) = post.discovery();
+        let _ = self.tx.send(Msg::Discovered {
+            url,
+            result: Ok(Box::new((found, Vec::new()))),
+        });
+        self.wake();
     }
 
     /// Wait for `page` (`awaiting.rs`): the link to open in the browser,
@@ -732,8 +752,15 @@ impl Desktop {
         self.reading.fetch_add(new.len(), Ordering::Relaxed);
         let me = Arc::clone(self);
         self.rt.spawn(async move {
-            for (file, link) in new {
-                me.read_now(link, true, Some(file)).await;
+            for (file, kept) in new {
+                match kept {
+                    Kept::Link(link) => me.read_now(link, true, Some(file)).await,
+                    Kept::Post(post) => {
+                        me.pick_pictures(post);
+                        reelgene_app::to_name::done(&file);
+                        me.reading.fetch_sub(1, Ordering::Relaxed);
+                    }
+                }
             }
         });
     }
