@@ -121,6 +121,7 @@ test("a post goes to reelgene whole or not at all", () => {
   assert.equal(message.cmd, "post");
   assert.equal(message.title.length, 200);
   assert.deepEqual(Object.keys(message.links[0]), ["url", "referer"]);
+  assert.ok(postMessage(PAGE, `${"T".repeat(199)}🎬`, list(1)).title.endsWith("T🎬"));
   assert.ok(postMessage(PAGE, "", list(MAX_PICTURES)));
   assert.equal(postMessage(PAGE, "", list(MAX_PICTURES + 1)), null);
   assert.equal(postMessage(PAGE, "", list(60, 2000)), null);

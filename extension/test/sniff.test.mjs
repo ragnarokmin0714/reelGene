@@ -6,6 +6,7 @@ import {
   byPage,
   classify,
   clock,
+  cutTitle,
   extensionVersion,
   fitting,
   folderOf,
@@ -186,6 +187,19 @@ test("an offer holds the newest links, with no more than where they came from", 
   assert.equal(message.links.at(-1).url, links.at(-1).url, "the newest kept");
   assert.deepEqual(Object.keys(message.links[0]).sort(), ["origin", "referer", "url"]);
   assert.equal(offerMessage(token, "t".repeat(MAX_TITLE + 50), links).title.length, MAX_TITLE);
+  const cut = offerMessage(token, `${"t".repeat(MAX_TITLE - 1)}🎬🎬`, links).title;
+  assert.equal(cut, `${"t".repeat(MAX_TITLE - 1)}🎬`);
+});
+
+test("a title is cut between characters, never inside one", () => {
+  // Half an emoji is no text: reelgene refused the whole message.
+  for (let before = MAX_TITLE - 3; before <= MAX_TITLE + 1; before++) {
+    const title = cutTitle(`${"劇".repeat(before)}🎬🎬🎬`);
+    assert.ok(title.isWellFormed(), `${before} before it`);
+    assert.equal([...title].length, MAX_TITLE);
+  }
+  assert.equal(cutTitle("片名 🎬"), "片名 🎬");
+  assert.equal(cutTitle("cut by the page \ud83c"), "cut by the page \ufffd");
 });
 
 test("the extension's version is reelgene's, in numbers", () => {

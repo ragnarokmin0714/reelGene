@@ -9,10 +9,10 @@ import {
   awaitedToken,
   byPage,
   classify,
+  cutTitle,
   HOST,
   keyOf,
   MAX_OFFERS,
-  MAX_TITLE,
   nameOf,
   offerMessage,
   originHeaders,
@@ -194,7 +194,7 @@ function found(tabId, link) {
       key: keyOf(link.url),
       name: nameOf(link.url),
       page: pageOf(tab.url || ""),
-      title: (tab.title || "").slice(0, MAX_TITLE),
+      title: cutTitle(tab.title || ""),
       at: Date.now(),
     };
     const next = remember(list, entry);

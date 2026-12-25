@@ -29,6 +29,13 @@ export const MAX_PER_TAB = 50;
 export const MAX_URL = 4096;
 // A page title is cut to this; reelgene cuts it there too (`browser.rs`).
 export const MAX_TITLE = 200;
+
+/// A page's title, no longer than a message brings, cut between characters
+/// and never inside one: half an emoji is no text, and reelgene refuses the
+/// whole message with it.
+export function cutTitle(title) {
+  return [...title].slice(0, MAX_TITLE).join("").toWellFormed();
+}
 // reelgene reads a message of at most 64 KiB (`browser::MAX_MESSAGE`) and
 // passes it on in one of at most 64 KiB (`handoff::MAX_REQUEST`).
 export const MESSAGE_BUDGET = 60 * 1024;
@@ -247,7 +254,7 @@ export function offerMessage(token, title, links) {
     v: 1,
     cmd: "offer",
     token,
-    title: title ? title.slice(0, MAX_TITLE) : undefined,
+    title: title ? cutTitle(title) : undefined,
     links: fitting(
       links.slice(-MAX_OFFER_LINKS).map((l) => ({
         url: l.url,
@@ -302,7 +309,7 @@ export const MAX_PICTURES = 100;
 export function postMessage(page, title, pictures) {
   const links = pictures.map((p) => ({ url: p.url, referer: p.referer }));
   if (links.length > MAX_PICTURES || fitting(links).length < links.length) return null;
-  return { cmd: "post", page, title: title ? title.slice(0, MAX_TITLE) : undefined, links };
+  return { cmd: "post", page, title: title ? cutTitle(title) : undefined, links };
 }
 
 /// As `sent`, for a post's pictures: the window shows them before they are

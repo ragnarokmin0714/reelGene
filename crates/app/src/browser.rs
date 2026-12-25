@@ -806,6 +806,7 @@ pub fn parse(message: &[u8]) -> Result<Asked, String> {
             title,
             links,
         } => {
+            let title = title.as_deref().map(short_title);
             let links = links.into_iter().map(given).collect();
             handoff::check_offer(token, title, links).map(Asked::Offer)
         }
@@ -890,6 +891,11 @@ fn one_line(text: &str) -> String {
         .collect()
 }
 
+/// A page's title as the hand-off takes it.
+fn short_title(title: &str) -> String {
+    one_line(title).chars().take(MAX_TITLE).collect()
+}
+
 fn given(seen: Seen) -> Given {
     let web = |raw: &str| {
         Url::parse(raw)
@@ -907,12 +913,9 @@ fn given(seen: Seen) -> Given {
     {
         headers.push(("Origin".to_owned(), raw.trim_end_matches('/').to_owned()));
     }
-    let title = seen
-        .title
-        .map(|t| one_line(&t).chars().take(MAX_TITLE).collect());
     Given {
         url: seen.url,
-        title,
+        title: seen.title.as_deref().map(short_title),
         headers,
     }
 }
@@ -1154,6 +1157,17 @@ mod tests {
             offer.links[0].headers,
             [("Referer".to_owned(), "https://site.example/w".to_owned())]
         );
+        // Its title is a page's: whatever that holds, the links come through.
+        let long = "字".repeat(MAX_TITLE + 200);
+        for (sent, title) in [(r"two\nlines\t", "two lines"), (&long, &long[..600])] {
+            let offer = format!(
+                r#"{{"v":1,"cmd":"offer","token":"{token}","title":"{sent}","links":[{{"url":"https://cdn.example/a.m3u8"}}]}}"#
+            );
+            let Ok(Asked::Offer(offer)) = parse(offer.as_bytes()) else {
+                panic!("an offer with the title {sent}");
+            };
+            assert_eq!(offer.title.as_deref(), Some(title));
+        }
         assert!(
             parse(br#"{"v":1,"cmd":"measure","links":[{"url":"file:///etc/passwd"}]}"#).is_err()
         );
