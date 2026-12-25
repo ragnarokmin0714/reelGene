@@ -16,7 +16,7 @@
 //! * `-c copy` only: no decoders, so the attack surface is the demuxers;
 //! * absolute paths with a `file:` prefix, so no name can be read as an option
 //!   or a protocol; an argument array, never a shell;
-//! * `-nostdin`, a timeout, killed on cancel;
+//! * `-nostdin`, killed on cancel and when it stops writing;
 //! * the binary itself is an absolute path, never looked up in the current
 //!   directory (on Windows that is how a planted `ffmpeg.exe` gets run).
 
@@ -36,14 +36,24 @@ pub async fn concat(parts: &[PathBuf], out: &Path) -> Result<u64> {
         .await
         .map_err(|e| Error::io(out, e))?;
     let mut w = BufWriter::with_capacity(1 << 20, file);
+    let mut buf = vec![0; 256 << 10];
     let mut total = 0;
     for p in parts {
         let mut part = tokio::fs::File::open(p)
             .await
             .map_err(|e| Error::io(p, e))?;
-        total += tokio::io::copy(&mut part, &mut w)
-            .await
-            .map_err(|e| Error::io(p, e))?;
+        // By hand, not `io::copy`: its error does not say which of the two
+        // files it was, and a full disk is about the one being written.
+        loop {
+            let n = part.read(&mut buf).await.map_err(|e| Error::io(p, e))?;
+            if n == 0 {
+                break;
+            }
+            w.write_all(&buf[..n])
+                .await
+                .map_err(|e| Error::io(out, e))?;
+            total += n as u64;
+        }
     }
     w.flush().await.map_err(|e| Error::io(out, e))?;
     w.into_inner()
@@ -467,7 +477,7 @@ impl Ffmpeg {
     ) -> Result<()> {
         let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
         let bytes = size(video) + audio.map_or(0, size);
-        self.copy(remux_args(video, audio, out)?, bytes, cancel)
+        self.copy(remux_args(video, audio, out)?, out, bytes, cancel)
             .await
     }
 
@@ -476,18 +486,22 @@ impl Ffmpeg {
     /// needs to know, where an MP4 says it once, at the start.
     pub async fn to_ts(&self, input: &Path, out: &Path, cancel: &CancellationToken) -> Result<()> {
         let bytes = std::fs::metadata(input).map_or(0, |m| m.len());
-        self.copy(ts_args(input, out)?, bytes, cancel).await
+        self.copy(ts_args(input, out)?, out, bytes, cancel).await
     }
 
-    /// Run ffmpeg on `args`, which copy about `bytes`.
+    /// Run ffmpeg on `args`, which copy about `bytes` into `out`.
     async fn copy(
         &self,
         args: Vec<OsString>,
+        out: &Path,
         bytes: u64,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        // Generous: copying runs at disk speed, far above 5 MB/s.
-        let timeout = Duration::from_secs(120 + bytes / 5_000_000);
+        // Not a limit on the whole of it: a big film on a slow network drive
+        // takes as long as it takes, while a stuck ffmpeg writes nothing.
+        // Generous, as `+faststart` moves the whole file along at the end,
+        // which not every system shows from outside.
+        let quiet = Duration::from_secs(120 + bytes / 1_000_000);
 
         let mut cmd = command(&self.path);
         cmd.args(args).stdout(Stdio::null()).stderr(Stdio::piped());
@@ -503,9 +517,13 @@ impl Ffmpeg {
             (child.wait().await, log)
         };
         let (status, log) = tokio::select! {
-            r = tokio::time::timeout(timeout, run) => r.map_err(|_| {
-                Error::Unsupported(format!("ffmpeg took longer than {}s", timeout.as_secs()))
-            })?,
+            r = run => r,
+            _ = untouched_for(out, quiet) => {
+                return Err(Error::Unsupported(format!(
+                    "ffmpeg wrote nothing for {}s",
+                    quiet.as_secs()
+                )));
+            }
             _ = cancel.cancelled() => return Err(Error::Cancelled),
         };
         let status = status.map_err(|e| Error::io(&self.path, e))?;
@@ -528,6 +546,24 @@ impl Ffmpeg {
         Err(Error::Unsupported(format!(
             "ffmpeg failed ({status}): {last}"
         )))
+    }
+}
+
+/// Returns once nothing was written to `file` for `quiet`.
+async fn untouched_for(file: &Path, quiet: Duration) {
+    const LOOK: Duration = Duration::from_secs(5);
+    let mut seen = None;
+    let mut since = tokio::time::Instant::now();
+    while since.elapsed() < quiet {
+        tokio::time::sleep(LOOK).await;
+        let now = tokio::fs::metadata(file)
+            .await
+            .ok()
+            .map(|m| (m.len(), m.modified().ok()));
+        if now != seen {
+            seen = now;
+            since = tokio::time::Instant::now();
+        }
     }
 }
 
@@ -633,6 +669,50 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("reelgene-mux-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A paused clock: the hours here take no time.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_ffmpeg_is_left_to_work_and_a_stuck_one_is_not() {
+        let out = scratch("quiet").join("out.mp4");
+        let quiet = Duration::from_secs(120);
+        let start = tokio::time::Instant::now();
+        let slow = async {
+            for i in 1..=60 {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                std::fs::write(&out, vec![0; i]).unwrap();
+            }
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            _ = slow => unreachable!(),
+            _ = untouched_for(&out, quiet) => {}
+        }
+        let took = start.elapsed();
+        let hour = Duration::from_secs(3600);
+        assert!(took >= hour + quiet, "given up while it wrote: {took:?}");
+        assert!(took < hour + quiet * 2, "stuck, and still waited: {took:?}");
+
+        // Never made at all: ffmpeg hangs before it opens its output.
+        let start = tokio::time::Instant::now();
+        untouched_for(Path::new("/nonexistent/out.mp4"), quiet).await;
+        assert!(start.elapsed() < quiet * 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_full_disk_is_said_of_the_file_being_written() {
+        let part = scratch("concat").join("part.ts");
+        std::fs::write(&part, vec![1; 3 << 20]).unwrap();
+        // Every write to it says the disk is full.
+        let out = Path::new("/dev/full");
+        match concat(&[part], out).await {
+            Err(Error::Io { path, source }) => {
+                assert_eq!(path, out);
+                assert_eq!(source.kind(), std::io::ErrorKind::StorageFull);
+            }
+            other => panic!("expected an error, got {other:?}"),
+        }
     }
 
     #[test]
