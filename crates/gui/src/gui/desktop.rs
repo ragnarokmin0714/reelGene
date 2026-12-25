@@ -516,6 +516,12 @@ impl Desktop {
         *self.running.borrow()
     }
 
+    /// Keeps the follower of the engine's events (`listen`) from the next one.
+    #[cfg(test)]
+    pub(crate) fn hold_events(&self) -> impl Drop + '_ {
+        lock(&self.settings)
+    }
+
     /// For the tray's menu, which has to know with no window open as well.
     pub fn watch_running(&self) -> watch::Receiver<bool> {
         self.running.subscribe()
@@ -912,7 +918,16 @@ fn listen(me: &Arc<Desktop>) {
         loop {
             let event = match events.recv().await {
                 Ok(e) => e,
-                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Lagged(_)) => {
+                    // A switch may be among the events missed.
+                    let Some(me) = weak.upgrade() else { break };
+                    if let Ok(now) = me.engine.switches().await {
+                        me.running.send_replace(now.running);
+                        me.held.store(now.held, Ordering::Relaxed);
+                    }
+                    me.wake();
+                    continue;
+                }
                 Err(RecvError::Closed) => break,
             };
             let Some(me) = weak.upgrade() else { break };

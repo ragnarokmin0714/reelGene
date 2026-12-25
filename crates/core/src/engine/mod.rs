@@ -382,6 +382,13 @@ pub struct EpisodeView {
     pub status: Status,
 }
 
+/// The queue's two switches: the user's Start/Stop, and the download hours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switches {
+    pub running: bool,
+    pub held: bool,
+}
+
 /// Shared by the scheduler, the workers and the handle.
 struct Shared {
     http: Http,
@@ -462,7 +469,8 @@ impl Engine {
 
     /// Subscribe before taking a [`snapshot`](Self::snapshot), then apply
     /// events on top of it. A receiver that falls more than 1024 events behind
-    /// gets `Lagged`; take a fresh snapshot then.
+    /// gets `Lagged`; take a fresh snapshot, and [`switches`](Self::switches),
+    /// then.
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.shared.events.subscribe()
     }
@@ -675,6 +683,11 @@ impl Engine {
         self.ask(Msg::Snapshot).await
     }
 
+    /// What [`Event::Running`] and [`Event::Held`] last said.
+    pub async fn switches(&self) -> Result<Switches> {
+        self.ask(Msg::Switches).await
+    }
+
     /// Rename a finished episode's file in its folder, keeping its
     /// extension: `name` is the part before it. Refused when another file
     /// has that name. Returns the new path.
@@ -701,6 +714,7 @@ enum Msg {
     Command(Command),
     Add(Box<NewJob>, oneshot::Sender<Result<JobId>>),
     Snapshot(oneshot::Sender<Vec<JobView>>),
+    Switches(oneshot::Sender<Switches>),
     Rename(EpisodeId, String, oneshot::Sender<Result<PathBuf>>),
     Shutdown(oneshot::Sender<()>),
     /// How it ended, and the most bytes it had on disk (`Slot::reached`).
@@ -802,6 +816,12 @@ impl Scheduler {
                 }
                 Msg::Snapshot(reply) => {
                     let _ = reply.send(self.views());
+                }
+                Msg::Switches(reply) => {
+                    let _ = reply.send(Switches {
+                        running: self.running,
+                        held: self.held,
+                    });
                 }
                 Msg::Rename(ep, name, reply) => {
                     let _ = reply.send(self.rename(ep, &name).await);

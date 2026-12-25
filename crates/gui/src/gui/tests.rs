@@ -12,7 +12,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use reelgene_app::settings::Settings;
 use reelgene_core::detect;
-use reelgene_core::engine::{Engine, EngineConfig, Status};
+use reelgene_core::engine::{Command, Engine, EngineConfig, Status};
 use reelgene_core::resolver::{
     Ctx, Discovered, EpisodeRef, ItemKind, MediaKind, Registry, Resolved, Resolver,
 };
@@ -205,9 +205,19 @@ impl State {
 
 /// What `run` sets up once: the part that outlives windows.
 fn desktop(env: &Env, settings: Settings, save: bool) -> Arc<Desktop> {
+    desktop_on(&env.rt, env, settings, save)
+}
+
+/// Its work apart from the engine's, which runs on `env.rt`.
+fn desktop_on(
+    rt: &tokio::runtime::Runtime,
+    env: &Env,
+    settings: Settings,
+    save: bool,
+) -> Arc<Desktop> {
     let (yt_dlp, _) = reelgene_app::app::yt_dlp_config(&settings, &places(env));
     Desktop::start(
-        env.rt.handle().clone(),
+        rt.handle().clone(),
         env.engine.clone(),
         settings,
         places(env),
@@ -1974,6 +1984,31 @@ fn with_no_window_the_tray_starts_the_queue_and_brings_the_window_back() {
     }
     tray(TrayCmd::Quit);
     assert!(!d.wait_for_tray(), "Quit ends the program");
+}
+
+/// Up to 1024 events wait for whoever is slow to take them; a switch turned
+/// among those lost left the tray and the window saying the opposite.
+#[test]
+fn a_switch_turned_among_missed_events_is_still_known() {
+    let env = env("missed");
+    // Of its own: holding the events blocks a thread the engine may need.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let d = desktop_on(&rt, &env, english(), false);
+    let mut h = open(Arc::clone(&d));
+    let busy = d.hold_events();
+    env.engine.send(Command::Start);
+    env.engine.send(Command::Hold(true));
+    for _ in 0..700 {
+        env.engine.send(Command::Stop);
+        env.engine.send(Command::Start);
+    }
+    let now = env.rt.block_on(env.engine.switches()).unwrap();
+    assert!(now.running && now.held, "{now:?}");
+    drop(busy);
+
+    settle(&mut h);
+    assert!(h.state_mut().gui().model.held, "the window knows");
+    until(&mut h, "the tray to know", |_| d.held() && d.running());
 }
 
 #[test]

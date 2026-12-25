@@ -95,7 +95,7 @@ pub enum Effect {
     Say(Notice),
     /// The queue could not be written.
     NotSaved,
-    /// Events were missed; take a fresh snapshot.
+    /// Events were missed; ask the engine how everything stands.
     Resync,
 }
 

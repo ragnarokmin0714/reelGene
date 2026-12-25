@@ -342,22 +342,22 @@ impl Gui {
 
     fn tick(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
+        let running = self.model.running;
         loop {
             match self.events.try_recv() {
                 Ok(event) => {
-                    let running = self.model.running;
                     if let Some(effect) = self.model.apply(event, now) {
                         self.effect(effect, now);
-                    }
-                    if self.model.running != running
-                        && let Some(tray) = &self.tray
-                    {
-                        tray.set_running(self.model.running);
                     }
                 }
                 Err(TryRecvError::Lagged(_)) => self.effect(Effect::Resync, now),
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
+        }
+        if self.model.running != running
+            && let Some(tray) = &self.tray
+        {
+            tray.set_running(self.model.running);
         }
         for msg in self.desktop.messages() {
             self.message(msg);
@@ -391,8 +391,13 @@ impl Gui {
             Effect::Say(notice) => self.toast_for(self.t.notice(&notice), true, LONG_TOAST_SECS),
             Effect::NotSaved => self.toast_for(self.t.not_saved.to_owned(), true, LONG_TOAST_SECS),
             Effect::Resync => {
-                if let Ok(jobs) = self.desktop.rt.block_on(self.desktop.engine.snapshot()) {
+                let engine = &self.desktop.engine;
+                if let Ok(jobs) = self.desktop.rt.block_on(engine.snapshot()) {
                     self.model.load(jobs, now);
+                }
+                if let Ok(switches) = self.desktop.rt.block_on(engine.switches()) {
+                    self.model.running = switches.running;
+                    self.model.held = switches.held;
                 }
             }
         }
