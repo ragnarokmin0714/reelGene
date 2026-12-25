@@ -2856,3 +2856,46 @@ async fn a_folder_that_goes_midway_ends_the_download_at_once() {
         asked() - before
     );
 }
+
+/// Four outages, each of them passed: the three retries are for one of them,
+/// not for the whole night.
+#[tokio::test]
+async fn an_episode_that_gets_further_has_its_retries_back() {
+    let cdn = FakeCdn::start().await;
+    put_episode(&cdn, 8, 0);
+    let busy = |tries| vec![Fault::Status(503, Some(0)); 2 * tries];
+    // Every round goes one part further, then finds the next one out of reach.
+    for (round, i) in [1, 3, 5, 7].into_iter().enumerate() {
+        cdn.fail(&format!("/seg{i:03}.ts"), busy(round + 1));
+    }
+    let mut h = harness_with("retries-back", |c| {
+        c.retry_delays = vec![Duration::from_millis(10); 3];
+    })
+    .await;
+    let url = cdn.url("/index.m3u8");
+    let ep = h.add(&url, &url).await;
+    let output = h.done(ep).await;
+    assert_eq!(std::fs::read(output).unwrap(), expected(8, 0));
+}
+
+/// The other side of it: no further, no more tries.
+#[tokio::test]
+async fn an_episode_that_gets_no_further_fails_after_its_retries() {
+    let cdn = FakeCdn::start().await;
+    put_episode(&cdn, 4, 0);
+    cdn.fail("/seg002.ts", vec![Fault::Status(503, Some(0)); 100]);
+    let mut h = harness_with("retries-end", |c| {
+        c.retry_delays = vec![Duration::from_millis(10); 3];
+    })
+    .await;
+    let url = cdn.url("/index.m3u8");
+    let ep = h.add(&url, &url).await;
+    h.failed(ep).await;
+    assert_eq!(
+        seg_hits(&cdn, 2),
+        // The first round gets the parts around it, which gives nothing
+        // back: none had been used. Then three more, two tries in each.
+        2 * 4,
+        "the first round and three retries"
+    );
+}

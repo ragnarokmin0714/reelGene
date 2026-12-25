@@ -22,6 +22,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -66,6 +67,7 @@ pub(super) async fn run(
     job: &JobRecord,
     ep: &EpisodeRecord,
     cancel: &CancellationToken,
+    reached: &AtomicU64,
 ) -> Result<PathBuf> {
     let resolver = sh
         .registry
@@ -84,6 +86,7 @@ pub(super) async fn run(
         audio_validator: stored.audio_validator,
         furthest: [0; 2],
         refreshed: 0,
+        reached,
     };
     loop {
         w.status(Status::Resolving);
@@ -156,6 +159,9 @@ struct Worker<'a> {
     /// attempt.
     furthest: [u64; 2],
     refreshed: u32,
+    /// The most bytes the episode has had on disk, for the scheduler: one
+    /// that got further than ever before earned its automatic retries back.
+    reached: &'a AtomicU64,
 }
 
 /// One file of an episode: all of it, its picture or its sound.
@@ -454,6 +460,7 @@ impl Worker<'_> {
         }
 
         self.status(Status::Downloading);
+        self.reached.fetch_max(bytes, Ordering::Relaxed);
         let mut meter = Meter::new();
         self.progress(&mut meter, bytes, Some((done, total)), true);
 
@@ -504,6 +511,7 @@ impl Worker<'_> {
                     Some(Ok((track, seq, n, secs))) => {
                         bytes += n;
                         done += 1;
+                        this.reached.fetch_max(bytes, Ordering::Relaxed);
                         sizes.insert((track, seq), n);
                         room.saw(track, secs, n);
                         if !room.checked && let Some(needed) = guess(&room, bytes, done) {
@@ -963,6 +971,7 @@ impl Worker<'_> {
     /// Some bytes of one of the files arrived.
     fn files_moved(&self, files: &mut Files, copies: u64, stop: &CancellationToken) {
         let (bytes, total) = (files.bytes(), files.total());
+        self.reached.fetch_max(bytes, Ordering::Relaxed);
         // The sizes are known once the servers answer: stop there if they
         // cannot fit.
         if !files.sized

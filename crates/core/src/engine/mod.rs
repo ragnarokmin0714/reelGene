@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -702,7 +703,8 @@ enum Msg {
     Snapshot(oneshot::Sender<Vec<JobView>>),
     Rename(EpisodeId, String, oneshot::Sender<Result<PathBuf>>),
     Shutdown(oneshot::Sender<()>),
-    Finished(EpisodeId, Result<PathBuf>),
+    /// How it ended, and the most bytes it had on disk (`Slot::reached`).
+    Finished(EpisodeId, Result<PathBuf>, u64),
     Wake(EpisodeId),
     /// A paced site may start its next item.
     Tick,
@@ -711,8 +713,22 @@ enum Msg {
 struct Slot {
     rec: EpisodeRecord,
     run: Run,
-    /// Automatic retries used since the user last touched it.
+    /// Automatic retries used since the user last touched it, or since it
+    /// last got further.
     retries: usize,
+    /// The most bytes of it that were ever on disk.
+    reached: u64,
+}
+
+impl Slot {
+    fn idle(rec: EpisodeRecord) -> Self {
+        Self {
+            rec,
+            run: Run::Idle,
+            retries: 0,
+            reached: 0,
+        }
+    }
 }
 
 enum Run {
@@ -769,14 +785,7 @@ impl Scheduler {
     fn with(mut self, loaded: Vec<(JobRecord, Vec<EpisodeRecord>)>) -> Self {
         for (job, episodes) in loaded {
             for rec in episodes {
-                self.slots.insert(
-                    rec.id,
-                    Slot {
-                        rec,
-                        run: Run::Idle,
-                        retries: 0,
-                    },
-                );
+                self.slots.insert(rec.id, Slot::idle(rec));
             }
             self.jobs.insert(job.id, job);
         }
@@ -804,7 +813,7 @@ impl Scheduler {
                         stop(slot, Then::Requeue);
                     }
                 }
-                Msg::Finished(id, result) => self.finished(id, result).await,
+                Msg::Finished(id, result, reached) => self.finished(id, result, reached).await,
                 Msg::Tick => {}
                 Msg::Wake(id) => {
                     if let Some(slot) = self.slots.get_mut(&id)
@@ -982,14 +991,7 @@ impl Scheduler {
         let (record, episodes) = self.sh.store.add_job(job).await?;
         let id = record.id;
         for rec in episodes {
-            self.slots.insert(
-                rec.id,
-                Slot {
-                    rec,
-                    run: Run::Idle,
-                    retries: 0,
-                },
-            );
+            self.slots.insert(rec.id, Slot::idle(rec));
         }
         self.jobs.insert(id, record);
         if let Some(view) = self.view(id) {
@@ -998,7 +1000,7 @@ impl Scheduler {
         Ok(id)
     }
 
-    async fn finished(&mut self, id: EpisodeId, result: Result<PathBuf>) {
+    async fn finished(&mut self, id: EpisodeId, result: Result<PathBuf>, reached: u64) {
         let Some(slot) = self.slots.get_mut(&id) else {
             return;
         };
@@ -1021,6 +1023,14 @@ impl Scheduler {
         let Some(slot) = self.slots.get_mut(&id) else {
             return;
         };
+        // The retries are for one outage: a film that takes all night can
+        // sit through several. Further than ever before, not just further
+        // than this time began: a server that cannot resume starts from
+        // nothing on every try, and would be tried for ever.
+        if reached > slot.reached {
+            slot.reached = reached;
+            slot.retries = 0;
+        }
         match (then, result) {
             (Then::Remove { delete_output }, result) => {
                 if let Ok(output) = result {
@@ -1177,7 +1187,8 @@ impl Scheduler {
         self.batch.busy = true;
         let sh = self.sh.clone();
         tokio::spawn(async move {
-            let work = worker::run(&sh, &job, &ep, &cancel);
+            let reached = AtomicU64::new(0);
+            let work = worker::run(&sh, &job, &ep, &cancel, &reached);
             // A bug in a resolver must not leave the episode "running" forever.
             let result = AssertUnwindSafe(work)
                 .catch_unwind()
@@ -1188,7 +1199,7 @@ impl Scheduler {
                         "internal error while downloading (a bug; please report it)".into(),
                     ))
                 });
-            let _ = tx.send(Msg::Finished(ep.id, result));
+            let _ = tx.send(Msg::Finished(ep.id, result, reached.into_inner()));
         });
     }
 
