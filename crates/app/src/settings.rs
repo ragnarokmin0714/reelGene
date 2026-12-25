@@ -139,38 +139,31 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Defaults when there is no file yet. `Err` carries a warning for the
-    /// user when a broken file had to be set aside.
+    /// Defaults when there is no file yet, and a warning for the user when
+    /// one could not be used: it is set aside, or the next save would write
+    /// over what may only need a small repair.
     pub fn load(path: &Path) -> (Self, Option<Failure>) {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
+        let why = match std::fs::read(path) {
+            Ok(bytes) => {
+                // Windows' Notepad may put a byte order mark first.
+                let json = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+                match serde_json::from_slice::<Self>(json) {
+                    Ok(s) => return (s.upgraded().sanitized(), None),
+                    Err(e) => format!("{} is not valid ({e})", path.display()),
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
-            Err(e) => {
-                return (
-                    Self::default(),
-                    Some(Failure::new(
-                        FailureKind::SettingsReset,
-                        format!("cannot read {}: {e}; using defaults", path.display()),
-                    )),
-                );
-            }
+            Err(e) => format!("cannot read {}: {e}", path.display()),
         };
-        match serde_json::from_str::<Self>(&text) {
-            Ok(s) => (s.upgraded().sanitized(), None),
-            Err(e) => {
-                let bad = path.with_extension("json.bad");
-                let _ = std::fs::rename(path, &bad);
-                let warning = format!(
-                    "{} is not valid ({e}); moved it to {} and using defaults",
-                    path.display(),
-                    bad.display()
-                );
-                (
-                    Self::default(),
-                    Some(Failure::new(FailureKind::SettingsReset, warning)),
-                )
-            }
-        }
+        let bad = reelgene_core::mux::unique_path(&path.with_extension("json.bad"));
+        let warning = match std::fs::rename(path, &bad) {
+            Ok(()) => format!("{why}; moved it to {} and using defaults", bad.display()),
+            Err(e) => format!("{why}; using defaults (it could not be set aside: {e})"),
+        };
+        (
+            Self::default(),
+            Some(Failure::new(FailureKind::SettingsReset, warning)),
+        )
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -183,7 +176,6 @@ impl Settings {
         std::fs::rename(&tmp, path)
     }
 
-    /// Values a hand-edited file can get wrong, pulled back into range.
     /// A file from an older version, brought to this one. Version 1 wrote
     /// every option out, so its `ask_quality: true` was the old default, not
     /// a choice: asking is off now (Roger, 2026-11-09), for those files too.
@@ -195,6 +187,7 @@ impl Settings {
         self
     }
 
+    /// Values a hand-edited file can get wrong, pulled back into range.
     fn sanitized(mut self) -> Self {
         let d = Self::default();
         self.episodes = self.episodes.clamp(1, 8);
@@ -333,6 +326,35 @@ mod tests {
             std::fs::read_to_string(dir.join("settings.json.bad")).unwrap(),
             "{ not json"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An editor may save another encoding; each file set aside stays.
+    #[test]
+    fn whatever_cannot_be_read_is_set_aside_too() {
+        let dir = scratch("encodings");
+        let path = dir.join("settings.json");
+        let json = r#"{ "version": 2, "episodes": 5, "download_dir": "D:\\影片" }"#;
+        let utf16: Vec<u8> = json.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        std::fs::write(&path, &utf16).unwrap();
+        let (s, warning) = Settings::load(&path);
+        assert_eq!(s, Settings::default());
+        assert!(warning.unwrap().detail.contains("settings.json.bad"));
+        assert_eq!(std::fs::read(dir.join("settings.json.bad")).unwrap(), utf16);
+        // The next save has nothing to write over.
+        s.save(&path).unwrap();
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let (_, warning) = Settings::load(&path);
+        let detail = warning.unwrap().detail;
+        assert!(detail.contains("settings.json (2).bad"), "{detail}");
+        assert!(dir.join("settings.json (2).bad").is_dir() && !path.exists());
+
+        std::fs::write(&path, format!("\u{feff}{json}")).unwrap();
+        let (s, warning) = Settings::load(&path);
+        assert!(warning.is_none(), "{warning:?}");
+        assert_eq!(s.episodes, 5, "a byte order mark is no reason to refuse");
         std::fs::remove_dir_all(&dir).ok();
     }
 

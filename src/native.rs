@@ -210,7 +210,10 @@ async fn offer_to_window(offer: reelgene_app::handoff::Offer) -> Result<Answer, 
 /// Read the playlists through the proxy the settings name, as downloads do.
 async fn measure(links: &[reelgene_app::handoff::Link]) -> Result<Answer, String> {
     let places = Places::detect()?;
-    let (settings, _) = reelgene_app::settings::Settings::load(&places.settings_file());
+    let (settings, warning) = reelgene_app::settings::Settings::load(&places.settings_file());
+    if let Some(warning) = warning {
+        log::warn!("{}", warning.detail);
+    }
     let config = reelgene_app::app::http_config(&settings)?;
     let http = reelgene_core::http::Http::new(config).map_err(|e| e.to_string())?;
     Ok(Answer {
