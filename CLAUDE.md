@@ -9,12 +9,13 @@ the decisions that are not obvious from the code.
 ## Status
 
 v0.1 was built on 2026-10-18 in four steps — core foundations, engine and
-store, CLI, window — and is tested headless: about 150 tests, including the
+store, CLI, window — and is tested headless, including the
 engine against a fake CDN, the real binary against a local server, and the
 window clicked through its accessibility tree (kittest). The rest of
 v0.1.0 (hand-off, disk space, notifications, proxy, speed limit, download
-hours, yt-dlp) followed on 2026-10-19; about 190 tests. What is held back
-for later is in `ROADMAP.md`.
+hours, yt-dlp) followed on 2026-10-19. A whole-project audit on 2026-12-25
+found 17 things, all fixed the same day; over 430 tests by then. What is
+held back for later is in `ROADMAP.md`.
 
 **Not yet verified, and the first things to check:**
 - **Windows is never built here.** The development machine has no MSVC
@@ -43,11 +44,12 @@ for later is in `ROADMAP.md`.
   away; and Playwright's Firefox 142 loaded it as a temporary add-on (over
   the remote debugging protocol: Playwright cannot open `moz-extension://`
   pages), sniffed the playlists with their Referer and measured them
-  through Native Messaging. Never in Chrome, Edge or release Firefox
-  themselves, nor on Windows (the registry path is type-checked only).
+  through Native Messaging. In Chrome itself, on Windows, Roger has used it
+  since rc.27 (2026-12-06); never in Edge or a release Firefox.
 - The ffmpeg remux path runs against a real ffmpeg only when
-  `REELGENE_TEST_FFMPEG` names one (`mux::tests::a_real_ffmpeg_…`); CI has
-  none, so there it is tested for its arguments.
+  `REELGENE_TEST_FFMPEG` names one (`mux::tests::a_real_ffmpeg_…`): CI's
+  Linux installs Ubuntu's and fails without it; its Windows has none, so
+  there only the arguments are tested.
 
 ## Commands
 
@@ -237,7 +239,10 @@ worker wrote; this was a real bug).
 **Commands in, events out.** One scheduler task owns all episode state and is
 its only writer; workers report back with a message. Pausing cancels a
 worker's token and keeps everything finished; nothing about "running" is
-persisted, so after a crash running episodes are simply queued. Download
+persisted, so after a crash running episodes are simply queued. A temporary
+failure is tried again by itself a few times (`retry_delays`), and those tries
+come back once the episode has more on disk than ever before (`Slot::reached`):
+they are for one outage, and a long film sits through several. Download
 hours are a second switch, `Command::Hold`, apart from the user's
 Start/Stop: a queue started outside the hours waits for them, one the user
 stopped stays stopped when they come. The engine has no clock; the app's
@@ -246,7 +251,9 @@ hours change). Pacing (`EngineConfig::pace`, `Command::SetPace`) is per site,
 keyed by the job's source host: one item a site at a time, and a random
 pause in `[least, most]` seconds after each before the next starts (a
 `Msg::Tick` wakes the scheduler). Items start with their resolver asking the
-site, so that is paced too; segments from the CDN are not. Events go out on a broadcast channel (1024 deep; a lagging receiver re-snapshots). Progress
+site, so that is paced too; segments from the CDN are not. Events go out on a
+broadcast channel (1024 deep; a lagging receiver takes a new snapshot and asks
+`Engine::switches`, as a Start, Stop or Hold may be among those lost). Progress
 is throttled to about ten updates a second per episode, with a trailing flush
 so a stalled segment does not hide the real count. `Event::Idle` marks the
 end of a batch: the moment for the "done" sound.
@@ -297,7 +304,9 @@ measured, and the badge counts them. The playing video leads the popup
 (`arrange`: a video another link is a version of, as the player read its
 quality list), then the longest. Links over 4096 characters (what
 `handoff` refuses, failing the whole message) and longer Referers are not
-kept, titles are cut to 200, and `measure` and `offer` messages keep the
+kept, titles are cut to 200 characters (`cutTitle`: never inside an emoji,
+as half of one is no text and the host then refuses the whole message),
+and `measure` and `offer` messages keep the
 newest links that fit 60 KiB (`fitting`), under the 64 KiB caps. Measuring
 is asked by opening the popup, not by a click, so `browser::may_measure`
 skips a local-network link whose Referer is public (`net::may_follow`);
@@ -365,8 +374,9 @@ answer says `waiting` and `starting`, and the popup words them through
 `sent` (sniff.js). The window reads the folder once its hand-off server
 listens and on every `Show` (what a reelgene started while one is starting
 asks), each file once a run (`Desktop::kept_read`), and opens each as a
-Download; the file goes when that naming window closes (`Action::Close`:
-added or cancelled) or, opening none (a series, a failed read), once read.
+Download; the file goes when the window it opened closes (`Action::Close`:
+added or cancelled; the picker, for a series or a post) or, opening none (a
+failed read), once read.
 A reelgene quit before naming shows it again. A host that finds a reelgene
 holding the lock but not listening yet keeps the links without starting
 another. `REELGENE_NO_START` keeps them and starts nothing: every test's
@@ -604,7 +614,10 @@ once the server states its size, before the body; a playlist after three
 segments, estimated from their real sizes track by track (separate audio is a
 tenth of the video's bitrate), because a variant's `BANDWIDTH` is a peak and
 a bare media playlist has no size at all. The need counts the parts still to
-come, the joined copy and, with ffmpeg, the MP4, plus 256 MiB of headroom.
+come, the joined copy and, with ffmpeg, the MP4, plus 256 MiB of headroom. A file
+whose size the server does not state is looked at every 64 MiB instead
+(`Files::look`). A part that cannot be written ends the episode at once: up to
+rc.31 all the others were still fetched first.
 `EngineConfig::free_space` is a function so tests can fill the disk.
 
 **Failures, said to a person** (`core/failure.rs`, `gui/why.rs`). `Error`
@@ -682,8 +695,10 @@ or on PATH is not watched: the user's or the system's. "Check again" probes
 and hands it to the engine (`Engine::set_ffmpeg`) without a restart.
 `convert_mp4` off keeps TS even with ffmpeg present. It only ever gets
 absolute local paths with a `file:` prefix, `-protocol_whitelist file`
-before every input, `-c copy`, `-nostdin`, a timeout, and is killed on
-cancel. `-format_whitelist` (`mux::INPUT_FORMATS`: mpegts, mov, matroska,
+before every input, `-c copy`, `-nostdin`, and is killed on cancel or when its
+output has not grown for two minutes and a second a megabyte
+(`untouched_for`; a limit on the whole run stopped big films on slow drives).
+`-format_whitelist` (`mux::INPUT_FORMATS`: mpegts, mov, matroska,
 bare audio) is there because on ffmpeg 9.0 a ".ts" that was really an
 ffconcat script read another local file into the MP4; no codec whitelist,
 since stream probing opens decoders and a missed codec would break real
@@ -763,7 +778,10 @@ glow, and cargo-deny keeps wgpu out of the default graph.
 in VMs). The minor version is pinned because egui breaks its API between
 minors: upgrade in a commit of its own. `model.rs` turns events into rows and
 effects (sounds, toasts, time left) with no egui in it, so it is unit-tested; drawing
-collects `Action`s and `Gui::act` carries them out afterwards. CJK comes from
+collects `Action`s and `Gui::act` carries them out afterwards. Only the rows
+in sight are drawn (`in_sight`; a card out of sight keeps the height it last
+had), as every row on every frame made a queue of thousands crawl: a row's
+height must stay `ROW_H`. CJK comes from
 eframe's system font fallback; egui 0.37 bundles no symbol font, so the check
 and info marks are painted. The initial Start/Stop state comes from how the
 engine was started, not from settings. Strings live in `gui/text.rs`, one
@@ -801,7 +819,9 @@ clicks arrive through the window's message loop.
 **Desktop glue.** Clipboard: a thread polls once a second, ignores what was
 there at startup, and passes on only links that some resolver claims, so
 copying ordinary pages adds nothing. Copied links are only listed, never
-read or queued by themselves: copying is not asking, and the old "queue
+read or queued by themselves, and not at all when that very link is queued
+(`net::fingerprint`, the query included: on many sites it alone says which
+video): copying is not asking, and the old "queue
 detected links by themselves" switch was taken out as dangerous (Roger,
 2026-11-21; an old file's `auto_add` is read past). A `.ts` link gets a
 "few seconds" badge (`detect::looks_like_piece`). reelgene never guesses a
@@ -839,6 +859,7 @@ crates/core/            package `reelgene-core`: the engine, no UI
   src/failure.rs        its kind, for a front end to word
   src/net.rs            redact, is_private, may_follow
   src/hls.rs crypto.rs  M3U8 parsing, AES-128 (from reelhold)
+  src/date.rs           dates as day counts
   src/pgp.rs            OpenPGP signature check
   src/cookies.rs        imported cookies: check, seal, lend to yt-dlp
   src/tools/            yt_dlp.rs (official only), ffmpeg.rs (fetch, watch)
