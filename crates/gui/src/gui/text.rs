@@ -135,6 +135,8 @@ pub struct Text {
     pub left: fn(&str) -> String,
 
     pub counts: fn(usize, usize, usize, usize) -> String,
+    /// Downloading, queued, failed: for a window too narrow for all four.
+    pub counts_short: fn(usize, usize, usize) -> String,
     pub no_ffmpeg: &'static str,
 
     pub pick_title: fn(Items) -> &'static str,
@@ -472,6 +474,13 @@ pub static EN: Text = Text {
     left: |t| format!("{t} left"),
     counts: |d, q, ok, f| {
         let mut s = format!("{d} downloading · {q} queued · {ok} done");
+        if f > 0 {
+            s.push_str(&format!(" · {f} failed"));
+        }
+        s
+    },
+    counts_short: |d, q, f| {
+        let mut s = format!("{d} downloading · {q} queued");
         if f > 0 {
             s.push_str(&format!(" · {f} failed"));
         }
@@ -875,6 +884,13 @@ pub static ZH_TW: Text = Text {
     left: |t| format!("剩 {t}"),
     counts: |d, q, ok, f| {
         let mut s = format!("下載中 {d} · 排隊 {q} · 完成 {ok}");
+        if f > 0 {
+            s.push_str(&format!(" · 失敗 {f}"));
+        }
+        s
+    },
+    counts_short: |d, q, f| {
+        let mut s = format!("下載中 {d} · 排隊 {q}");
         if f > 0 {
             s.push_str(&format!(" · 失敗 {f}"));
         }

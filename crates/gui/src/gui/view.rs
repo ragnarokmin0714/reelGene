@@ -26,6 +26,8 @@ const STATUS_W: f32 = 270.0;
 /// Three icon buttons: a finished row's rename, folder and remove.
 const ACTIONS_W: f32 = 102.0;
 const ROW_H: f32 = 32.0;
+/// A card's title keeps this much before the badge beside it goes.
+const TITLE_MIN: f32 = 100.0;
 
 pub(super) fn draw(g: &mut Gui, ui: &mut egui::Ui) {
     let mut actions = Vec::new();
@@ -439,35 +441,49 @@ fn job_card(
                 .show_header(ui, |ui| {
                     let series = (job.episodes.len() > 1).then_some(job.items);
                     let told = super::note_text(t, job.note, series);
-                    let title = ui.add(
-                        Label::new(
-                            RichText::new(&job.title)
-                                .font(theme::strong(15.0))
-                                .color(p.text),
-                        )
-                        .truncate(),
-                    );
-                    if let Some(told) = &told {
-                        title.on_hover_text(told);
+                    let done = (t.job_done)(c.done, c.total);
+                    let failed = (c.failed > 0).then(|| (t.job_failed)(c.failed));
+                    // The title gets what the rest leaves. A page's title is
+                    // often longer than the window: with no limit it pushed
+                    // the buttons, of every card, out past the edge.
+                    let gap = ui.spacing().item_spacing.x;
+                    let badge = |text: &str| widgets::badge_width(ui, text) + gap;
+                    let buttons = 2
+                        + usize::from(c.paused + c.failed > 0)
+                        + usize::from(c.downloading + c.queued > 0);
+                    let mut room = ui.available_width()
+                        - buttons as f32 * (widgets::ICON_BUTTON + gap)
+                        - failed.as_deref().map_or(0.0, badge);
+                    // In the narrowest window the count of finished ones
+                    // yields: the rows below say it.
+                    let done_w = badge(&done);
+                    let counted = room - done_w >= TITLE_MIN;
+                    if counted {
+                        room -= done_w;
                     }
-                    widgets::badge(ui, &(t.job_done)(c.done, c.total), p.weak);
-                    // Only with room to spare: the failed count and the
-                    // buttons on the right come first; the title's tooltip
-                    // still says it.
+                    let title = ui
+                        .scope(|ui| {
+                            ui.set_max_width(room.max(40.0));
+                            let title = RichText::new(&job.title)
+                                .font(theme::strong(15.0))
+                                .color(p.text);
+                            ui.add(Label::new(title).truncate())
+                        })
+                        .inner;
+                    room -= title.rect.width();
+                    if counted {
+                        widgets::badge(ui, &done, p.weak);
+                    }
+                    // Only with room to spare; the title's tooltip still
+                    // says it.
                     if let Some(told) = &told {
-                        let failed = if c.failed > 0 {
-                            widgets::badge_width(ui, &(t.job_failed)(c.failed)) + 8.0
-                        } else {
-                            0.0
-                        };
-                        let buttons = 4.0 * 32.0;
-                        if ui.available_width() > widgets::badge_width(ui, told) + failed + buttons
-                        {
+                        if room >= widgets::badge_width(ui, told) + gap {
                             widgets::badge(ui, told, p.weak);
                         }
+                        title.on_hover_text(told);
                     }
-                    if c.failed > 0 {
-                        widgets::badge(ui, &(t.job_failed)(c.failed), p.danger);
+                    if let Some(failed) = &failed {
+                        widgets::badge(ui, failed, p.danger);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::icon_button(ui, Icon::Trash, t.remove, Some(p.danger)).clicked()
@@ -675,11 +691,37 @@ fn status_bar(g: &Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>
                 );
                 ui.add_space(6.0);
             }
-            ui.label(
-                RichText::new((t.counts)(c.downloading, c.queued, c.done, c.failed))
-                    .color(p.weak)
-                    .size(13.0),
-            );
+            // The badges on the right first: they say what needs doing.
+            let gap = ui.spacing().item_spacing.x;
+            let held = g.model.held.then_some(g.settings.schedule).flatten();
+            let badges = [
+                g.ffmpeg().is_none().then(|| t.no_ffmpeg.to_owned()),
+                g.restart_note.then(|| t.restart_needed.to_owned()),
+                held.map(|[from, to]| (t.held)(from, to)),
+            ];
+            let taken: f32 = badges
+                .iter()
+                .flatten()
+                .map(|text| widgets::badge_width(ui, text) + gap)
+                .sum();
+            let room = ui.available_width() - taken;
+            let counts = |text: String| RichText::new(text).color(p.weak).size(13.0);
+            let full = (t.counts)(c.downloading, c.queued, c.done, c.failed);
+            let fits = |text: &str| {
+                let font = egui::FontId::proportional(13.0);
+                let galley = ui.painter().layout_no_wrap(text.to_owned(), font, p.weak);
+                galley.size().x <= room
+            };
+            if fits(&full) {
+                ui.label(counts(full));
+            } else {
+                let short = (t.counts_short)(c.downloading, c.queued, c.failed);
+                ui.scope(|ui| {
+                    ui.set_max_width(room.max(40.0));
+                    ui.add(Label::new(counts(short)).truncate())
+                        .on_hover_text(full);
+                });
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 match g.ffmpeg() {
                     Some(v) => {
@@ -697,9 +739,7 @@ fn status_bar(g: &Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>
                 if g.restart_note {
                     widgets::badge(ui, t.restart_needed, p.warning);
                 }
-                if g.model.held
-                    && let Some([from, to]) = g.settings.schedule
-                {
+                if let Some([from, to]) = held {
                     widgets::badge(ui, &(t.held)(from, to), p.accent);
                 }
                 // The counts say more than this when there is no room for both.

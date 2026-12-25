@@ -1023,6 +1023,100 @@ fn outside_the_download_hours_the_window_says_it_is_waiting() {
     });
 }
 
+/// One job of `episodes` queued episodes, the last of them failed.
+fn job_row(id: i64, title: &str, episodes: i64) -> super::model::JobRow {
+    use reelgene_core::engine::{EpisodeId, JobId, Status};
+    super::model::JobRow {
+        id: JobId(id),
+        title: title.into(),
+        note: Default::default(),
+        items: reelgene_core::resolver::Items::Episodes,
+        source: format!("https://site.example/{id}"),
+        out_dir: "/videos".into(),
+        episodes: (1..=episodes)
+            .map(|i| super::model::EpRow {
+                id: EpisodeId(id * 100_000 + i),
+                index: i,
+                title: format!("Episode {i}"),
+                status: if i == episodes && i > 1 {
+                    Status::Failed {
+                        error: reelgene_core::failure::Failure::new(
+                            reelgene_core::failure::FailureKind::File,
+                            "gone",
+                        ),
+                    }
+                } else {
+                    Status::Queued
+                },
+                progress: None,
+                notice: None,
+                changed: -10.0,
+            })
+            .collect(),
+        born: -10.0,
+    }
+}
+
+/// A page's title is often longer than the window. It pushed every card's
+/// buttons out past the right edge, where nothing could reach them.
+#[test]
+fn a_long_title_leaves_the_buttons_in_the_window() {
+    for width in [480.0f32, 560.0, 900.0, 1400.0] {
+        let env = env("long-title");
+        let builder = Harness::builder().with_size([width, 640.0]);
+        let mut h = open_with(builder, desktop(&env, english(), false));
+        let long = "A walk along the river in spring ".repeat(8);
+        h.state_mut().gui().model.jobs = vec![job_row(1, "Short", 3), job_row(2, &long, 3)];
+        settle(&mut h);
+        for label in [EN.remove, EN.open_folder, EN.pause, EN.resume] {
+            for button in h.get_all_by_label(label) {
+                let rect = button.rect();
+                assert!(rect.right() <= width, "at {width}: {label} at {rect}");
+            }
+        }
+        // The failed count and the first button side by side.
+        let failed = (EN.job_failed)(1);
+        let badges: Vec<_> = h.get_all_by_label(&failed).map(|b| b.rect()).collect();
+        assert_eq!(badges.len(), 2, "at {width}");
+        for badge in badges {
+            let hidden = h
+                .get_all_by_label(EN.pause)
+                .map(|b| b.rect())
+                .any(|b| b.intersects(badge));
+            assert!(!hidden, "at {width}: the failed count is under a button");
+        }
+    }
+}
+
+#[test]
+fn the_counts_never_run_into_the_badge_beside_them() {
+    for width in [480.0f32, 520.0, 560.0, 900.0] {
+        let env = env("counts");
+        let builder = Harness::builder().with_size([width, 320.0]);
+        let mut h = open_with(builder, desktop(&env, english(), false));
+        let mut job = job_row(1, "Show", 12);
+        // The speed takes its part of the bar too.
+        let (id, ep) = (job.id, &mut job.episodes[0]);
+        ep.status = reelgene_core::engine::Status::Downloading;
+        ep.progress = Some(reelgene_core::engine::Progress {
+            job: id,
+            episode: ep.id,
+            bytes: 1_000_000,
+            total: Some(4_000_000),
+            segments: None,
+            speed: 3_500_000.0,
+        });
+        h.state_mut().gui().model.jobs = vec![job];
+        settle(&mut h);
+        let counts = h.get_by_label_contains("downloading ·").rect();
+        let badge = h.get_by_label(EN.no_ffmpeg).rect();
+        assert!(
+            counts.right() < badge.left(),
+            "at {width}: {counts} runs into {badge}"
+        );
+    }
+}
+
 #[test]
 fn the_toolbar_fits_and_names_the_settings_where_it_can() {
     // The least window, one in between, the usual one.
@@ -2106,6 +2200,17 @@ mod screens {
         shoot("queue-dark", Dark, "en", demo);
         shoot("queue-light", Light, "en", demo);
         shoot("queue-zh", Dark, "zh-TW", demo);
+        // A page's title, as long as they come.
+        let long = |g: &mut Gui| {
+            demo(g);
+            for job in &mut g.model.jobs {
+                job.title = "春天的京都三日散步行程分享，哲學之道、南禪寺與鴨川沿岸的咖啡店，\
+                             還有一間藏在巷子裡的甜點店（完整版）4K 高畫質中文字幕"
+                    .into();
+            }
+        };
+        shoot("queue-long", Dark, "zh-TW", long);
+        shoot_sized("narrow-long", [560.0, 460.0], Light, "en", long);
         shoot("failures", Dark, "zh-TW", |g| {
             demo(g);
             g.toast_failure(&Failure::new(
