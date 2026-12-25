@@ -1764,6 +1764,35 @@ async fn a_file_too_big_for_the_disk_is_refused_before_its_body() {
 }
 
 #[tokio::test]
+async fn a_file_of_unknown_size_stops_before_the_disk_is_full() {
+    let cdn = FakeCdn::start().await;
+    let size = 80 << 20;
+    cdn.route(
+        "/movie.mp4",
+        support::Route {
+            body: vec![7u8; size],
+            etag: None,
+            ranges: false,
+            faults: [Fault::Unsized].into(),
+            signed_out: None,
+        },
+    );
+    // Room when it starts; another program fills the disk meanwhile.
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    let mut h = harness_with("full-unsized", |c| {
+        c.free_space = std::sync::Arc::new(move |_: &Path| {
+            let first = looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            Ok(if first { 1 << 40 } else { 1_000 })
+        })
+    })
+    .await;
+    let url = cdn.url("/movie.mp4");
+    let ep = h.add(&url, &url).await;
+    let error = h.failed(ep).await;
+    assert!(error.contains("not enough disk space"), "{error}");
+}
+
+#[tokio::test]
 async fn outside_the_download_hours_nothing_starts_until_released() {
     let cdn = FakeCdn::start().await;
     put_episode(&cdn, SEGMENTS, 0);

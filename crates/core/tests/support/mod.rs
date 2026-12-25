@@ -26,6 +26,8 @@ pub enum Fault {
     Stall(Duration),
     /// Wait this long, then answer with this status.
     Late(Duration, u16),
+    /// Send the body without saying how long it is.
+    Unsized,
 }
 
 #[derive(Debug, Clone)]
@@ -211,7 +213,7 @@ async fn handle(mut stream: TcpStream, state: Arc<Mutex<State>>) {
     };
 
     let Some(mut route) = route else {
-        return respond(&mut stream, 404, &[], b"", None).await;
+        return respond(&mut stream, 404, &[], b"", None, true).await;
     };
     if let Some((cookie, other)) = route.signed_out.take()
         && !headers
@@ -220,21 +222,22 @@ async fn handle(mut stream: TcpStream, state: Arc<Mutex<State>>) {
     {
         route.body = other;
     }
-    let mut cut = None;
+    let (mut cut, mut sized) = (None, true);
     match fault {
         Some(Fault::Status(code, retry_after)) => {
             let extra: Vec<(String, String)> = retry_after
                 .map(|s| ("Retry-After".to_owned(), s.to_string()))
                 .into_iter()
                 .collect();
-            return respond(&mut stream, code, &extra, b"", None).await;
+            return respond(&mut stream, code, &extra, b"", None, true).await;
         }
         Some(Fault::Stall(d)) => tokio::time::sleep(d).await,
         Some(Fault::Late(d, code)) => {
             tokio::time::sleep(d).await;
-            return respond(&mut stream, code, &[], b"", None).await;
+            return respond(&mut stream, code, &[], b"", None, true).await;
         }
         Some(Fault::Cut(n)) => cut = Some(n),
+        Some(Fault::Unsized) => sized = false,
         None => {}
     }
 
@@ -255,10 +258,13 @@ async fn handle(mut stream: TcpStream, state: Arc<Mutex<State>>) {
         .get("range")
         .filter(|_| route.ranges && if_range_ok)
         .and_then(|r| parse_range(r, len));
+    if !sized {
+        return respond(&mut stream, 200, &[], &route.body, cut, false).await;
+    }
     match range {
         Some(Err(())) => {
             extra.push(("Content-Range".to_owned(), format!("bytes */{len}")));
-            respond(&mut stream, 416, &extra, b"", None).await
+            respond(&mut stream, 416, &extra, b"", None, true).await
         }
         Some(Ok((start, end))) => {
             extra.push((
@@ -266,9 +272,9 @@ async fn handle(mut stream: TcpStream, state: Arc<Mutex<State>>) {
                 format!("bytes {start}-{end}/{len}"),
             ));
             let body = &route.body[start as usize..=end as usize];
-            respond(&mut stream, 206, &extra, body, cut).await
+            respond(&mut stream, 206, &extra, body, cut, true).await
         }
-        None => respond(&mut stream, 200, &extra, &route.body, cut).await,
+        None => respond(&mut stream, 200, &extra, &route.body, cut, true).await,
     }
 }
 
@@ -292,11 +298,12 @@ async fn respond(
     headers: &[(String, String)],
     body: &[u8],
     cut: Option<usize>,
+    sized: bool,
 ) {
-    let mut head = format!(
-        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n",
-        body.len()
-    );
+    let mut head = format!("HTTP/1.1 {status} X\r\nConnection: close\r\n");
+    if sized {
+        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
     for (k, v) in headers {
         head.push_str(&format!("{k}: {v}\r\n"));
     }

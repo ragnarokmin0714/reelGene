@@ -38,6 +38,9 @@ const MAX_REFRESH: u32 = 3;
 /// Room left free beyond an episode's estimated size: the queue database, the
 /// log and every other program on the machine need some too.
 const HEADROOM: u64 = 256 << 20;
+/// How often the disk is looked at while a file of unknown size grows: well
+/// under the headroom, so it is seen filling up before it is full.
+const LOOK: u64 = 64 << 20;
 
 /// Segments downloaded before a playlist's size is estimated from them.
 const SAMPLE: usize = 3;
@@ -179,6 +182,8 @@ struct Files {
     meter: Meter,
     /// The disk was checked, once every size was known.
     sized: bool,
+    /// Until then: the bytes at which to look at the disk again.
+    look: u64,
     full: Option<Error>,
 }
 
@@ -874,6 +879,7 @@ impl Worker<'_> {
             at,
             meter: Meter::new(),
             sized: false,
+            look: 0,
             full: None,
         };
         let files = Mutex::new(files);
@@ -973,15 +979,23 @@ impl Worker<'_> {
         let (bytes, total) = (files.bytes(), files.total());
         self.reached.fetch_max(bytes, Ordering::Relaxed);
         // The sizes are known once the servers answer: stop there if they
-        // cannot fit.
-        if !files.sized
-            && let Some(total) = total
-        {
-            files.sized = true;
-            if let Err(e) = self.check_space(total.saturating_sub(bytes) + copies * total) {
-                files.full = Some(e);
-                stop.cancel();
+        // cannot fit. A server that does not say is watched instead: what
+        // is there will be written again, and the rest is anyone's guess.
+        let needed = match total {
+            _ if files.sized => None,
+            Some(total) => {
+                files.sized = true;
+                Some(total.saturating_sub(bytes) + copies * total)
             }
+            None if bytes >= files.look => {
+                files.look = bytes + LOOK;
+                Some(copies * bytes)
+            }
+            None => None,
+        };
+        if let Some(Err(e)) = needed.map(|n| self.check_space(n)) {
+            files.full = Some(e);
+            stop.cancel();
         }
         if let Some(speed) = files.meter.tick(bytes) {
             self.sh.emit(Event::Progress(Progress {
