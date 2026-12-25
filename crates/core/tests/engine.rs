@@ -2830,3 +2830,29 @@ async fn a_taken_name_keeps_both_unless_replacing_was_chosen() {
     assert_eq!(std::fs::read(&replaced).unwrap(), expected(2, 0));
     assert!(!h.out().join("abc (3).ts").exists());
 }
+
+/// A drive pulled out halfway: every part after it can only be thrown away.
+#[tokio::test]
+async fn a_folder_that_goes_midway_ends_the_download_at_once() {
+    let cdn = FakeCdn::start().await;
+    put_episode(&cdn, 60, 0);
+    // Long enough to take the folder away with nothing being written to it.
+    cdn.fail("/seg001.ts", [Fault::Stall(Duration::from_millis(500))]);
+    let mut h = harness("folder-gone").await;
+    let url = cdn.url("/index.m3u8");
+    let ep = h.add(&url, &url).await;
+    h.segments_done(ep, 1).await;
+    reached(&cdn, "/seg001.ts").await;
+    // A file in its place, or the folder would only be made again.
+    let parts = h.out().join(".reelgene");
+    std::fs::remove_dir_all(&parts).unwrap();
+    std::fs::write(&parts, b"in the way").unwrap();
+    let asked = || (0..60).map(|i| seg_hits(&cdn, i)).sum::<usize>();
+    let before = asked();
+    h.failed(ep).await;
+    assert!(
+        asked() <= before + 3,
+        "{} parts fetched after the folder went",
+        asked() - before
+    );
+}

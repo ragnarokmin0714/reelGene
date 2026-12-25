@@ -517,6 +517,12 @@ impl Worker<'_> {
                     Some(Err(e)) if e.is_expired_url() => return Err(e),
                     // Nor does a key that does not fit one fit the others.
                     Some(Err(e @ Error::Decrypt(_))) => return Err(e),
+                    // Nor does a disk that takes no more (a drive pulled out,
+                    // the folder gone) take the next one: the rest would be
+                    // fetched only to be thrown away.
+                    Some(Err(
+                        e @ (Error::Io { .. } | Error::Store(_) | Error::StoreDamaged(_)),
+                    )) => return Err(e),
                     // Keep going: the rest is saved, and a retry only needs this one.
                     Some(Err(e)) => {
                         first_error.get_or_insert(e);
