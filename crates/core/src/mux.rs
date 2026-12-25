@@ -463,7 +463,7 @@ impl Ffmpeg {
         };
         let (y, m, d): (i64, u32, u32) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
         ((2000..=2200).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d))
-            .then(|| days_from_civil(y, m, d))
+            .then(|| crate::date::days_from_civil(y, m, d))
     }
 
     /// Stream-copy `video` (plus `audio`, if the rendition was separate) into
@@ -591,17 +591,6 @@ fn local_file(path: &Path) -> Result<OsString> {
     let mut arg = OsString::from("file:");
     arg.push(path.as_os_str());
     Ok(arg)
-}
-
-/// Days since 1970-01-01 of a date (H. Hinnant's algorithm).
-pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let mp = i64::from((m + 9) % 12);
-    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 /// What a downloaded part can be: TS, (f)MP4, Matroska/WebM, or bare
@@ -919,9 +908,7 @@ mod tests {
             path: PathBuf::from("/ffmpeg"),
             version: v.into(),
         };
-        let day = days_from_civil(2026, 10, 23);
-        assert_eq!(days_from_civil(1970, 1, 1), 0);
-        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
+        let day = crate::date::days_from_civil(2026, 10, 23);
         assert_eq!(ff("n9.0.2-35-g9a9b70bb8c-20261023").built(), Some(day));
         assert_eq!(
             ff("2026-10-23-git-1234abcd-essentials_build").built(),

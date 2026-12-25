@@ -6,6 +6,7 @@
 
 pub mod cookies;
 pub mod crypto;
+pub mod date;
 pub mod detect;
 pub mod engine;
 pub mod error;

@@ -358,7 +358,6 @@ impl CookieJar {
     }
 }
 
-/// A plain copy of the cookies for one yt-dlp run.
 /// `name=value` for each cookie in a `cookies.txt` that `url` gets (see
 /// `CookieJar::header_for`), in the file's order.
 fn cookies_for(text: &str, url: &url::Url, now: u64) -> Vec<String> {
@@ -397,6 +396,7 @@ fn cookies_for(text: &str, url: &url::Url, now: u64) -> Vec<String> {
     out
 }
 
+/// A plain copy of the cookies for one yt-dlp run.
 pub struct Lent {
     path: PathBuf,
     text: Vec<u8>,

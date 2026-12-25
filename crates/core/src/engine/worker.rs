@@ -1072,9 +1072,6 @@ impl Worker<'_> {
         Ok(target)
     }
 
-    /// The joined file must hold exactly the parts that were recorded. A
-    /// part changed on disk since (antivirus, a disk error, a hand) means the
-    /// episode is downloaded again rather than saved broken.
     /// Refuse to start (or go on) when `needed` more bytes, plus headroom, do
     /// not fit. A filesystem that cannot say is let through.
     fn check_space(&self, needed: u64) -> Result<()> {
@@ -1099,6 +1096,9 @@ impl Worker<'_> {
         }
     }
 
+    /// The joined file must hold exactly the parts that were recorded. A
+    /// part changed on disk since (antivirus, a disk error, a hand) means the
+    /// episode is downloaded again rather than saved broken.
     async fn check_joined(&self, joined: u64, expected: u64) -> Result<()> {
         if joined == expected {
             return Ok(());

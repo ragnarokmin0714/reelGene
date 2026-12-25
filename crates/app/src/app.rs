@@ -742,7 +742,7 @@ mod tests {
 
     #[test]
     fn an_old_ffmpeg_is_worth_a_word_and_an_undated_new_one_is_not() {
-        let day = |y, m, d| mux::days_from_civil(y, m, d);
+        let day = reelgene_core::date::days_from_civil;
         let now = (day(2026, 11, 8) * 86_400) as u64;
         assert!(
             ffmpeg_age_warning(Some(4), None, now)

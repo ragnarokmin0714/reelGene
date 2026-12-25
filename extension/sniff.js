@@ -265,7 +265,6 @@ export function offerMessage(token, title, links) {
   };
 }
 
-/// What a failure to reach reelgene says, from the browser's own words:
 /// The folder of a program's path, written the Windows or the Unix way: where
 /// the popup says reelgene was last started from, once the browser cannot
 /// find it there (moved).
@@ -277,6 +276,7 @@ export function folderOf(path) {
   return dir === "" || dir.endsWith(":") ? path.slice(0, cut + 1) : dir;
 }
 
+/// What a failure to reach reelgene says, from the browser's own words:
 /// `"missing"` when it knows no reelgene to start (never set up, or the
 /// program it was told of is gone, moved elsewhere: Chrome "Specified native
 /// messaging host not found", Firefox "No such native application"),

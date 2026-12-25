@@ -13,7 +13,7 @@
 //! Anything else is refused unless the user allows unofficial builds: pip
 //! installs, distribution packages, older releases.
 
-use super::{civil_from_days, hash, join, parse_sums, read_record, sha256_file, write_record};
+use super::{hash, join, parse_sums, read_record, sha256_file, write_record};
 use crate::cookies::CookieJar;
 use crate::error::{Error, Result};
 use crate::failure::FailureKind;
@@ -111,7 +111,7 @@ impl Verified {
     /// The day the release was signed, `2026-10-21`; yt-dlp's versions are
     /// dates, so this is its version in all but name.
     pub fn date(&self) -> String {
-        let (y, m, d) = civil_from_days((self.signed / 86_400) as i64);
+        let (y, m, d) = crate::date::civil_from_days((self.signed / 86_400) as i64);
         format!("{y:04}-{m:02}-{d:02}")
     }
 }
