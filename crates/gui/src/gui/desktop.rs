@@ -22,7 +22,7 @@ use reelgene_app::settings::Settings;
 use reelgene_app::to_name::Kept;
 use reelgene_core::cookies::{self, Summary};
 use reelgene_core::detect::{self, Link, LinkKind};
-use reelgene_core::engine::{Discovery, Engine, EpisodeId, Event, QualityOption, Status};
+use reelgene_core::engine::{Discovery, Engine, EpisodeId, Event, Status};
 use reelgene_core::failure::{Failure, FailureKind};
 use reelgene_core::store::NewJob;
 use reelgene_core::tools::{self, YtDlpTool};
@@ -37,9 +37,8 @@ use url::Url;
 
 /// A link read, waiting for the window to be free.
 pub(crate) enum Waiting {
-    /// A series, for the episode picker: what was found, and the qualities
-    /// to choose from (empty: no choice to make).
-    Pick(Box<(Url, Discovery, Vec<QualityOption>)>),
+    /// A series, for the episode picker.
+    Pick(Box<super::dialogs::ToPick>),
     /// A video the browser extension sent, to be named before it is queued.
     Name(Box<super::paste::ToName>),
 }
@@ -602,7 +601,7 @@ impl Desktop {
             Valid::Post(post) => match weak.upgrade() {
                 Some(me) => {
                     show(TrayCmd::Show);
-                    me.pick_pictures(post);
+                    me.pick_pictures(post, None);
                     Reply::ok()
                 }
                 None => Reply::refused("it is closing"),
@@ -616,12 +615,14 @@ impl Desktop {
 
     /// A post's pictures, already picked in the browser: to the window's
     /// picker, to be named and placed before they are queued.
-    fn pick_pictures(&self, post: handoff::Post) {
+    fn pick_pictures(&self, post: handoff::Post, kept: Option<PathBuf>) {
         let (url, found) = post.discovery();
-        let _ = self.tx.send(Msg::Discovered {
+        let _ = self.tx.send(Msg::ToPick(Box::new(super::dialogs::ToPick {
             url,
-            result: Ok(Box::new((found, Vec::new()))),
-        });
+            found,
+            qualities: Vec::new(),
+            kept,
+        })));
         self.wake();
     }
 
@@ -728,9 +729,9 @@ impl Desktop {
 
     /// The links the extension sent while reelgene was closed
     /// (`to_name`), each opened in the window to be named, as one sent now
-    /// is. Each file goes when its naming window closes; one that opens no
-    /// naming window (a series, a link that cannot be read) goes once read,
-    /// what came of it shown in the window.
+    /// is. Each file goes when the window it opened, for naming or picking,
+    /// closes; one that opens none (a link that cannot be read) goes once
+    /// read, what came of it shown in the window.
     pub fn read_kept(self: &Arc<Self>) {
         let kept = reelgene_app::to_name::waiting(&self.places.data_dir);
         let new: Vec<_> = {
@@ -756,8 +757,7 @@ impl Desktop {
                 match kept {
                     Kept::Link(link) => me.read_now(link, true, Some(file)).await,
                     Kept::Post(post) => {
-                        me.pick_pictures(post);
-                        reelgene_app::to_name::done(&file);
+                        me.pick_pictures(post, Some(file));
                         me.reading.fetch_sub(1, Ordering::Relaxed);
                     }
                 }
@@ -822,10 +822,12 @@ impl Desktop {
                     job.note = qualities.first().map(|q| q.note()).unwrap_or_default();
                     self.added(url, job).await
                 } else {
-                    Msg::Discovered {
+                    Msg::ToPick(Box::new(super::dialogs::ToPick {
                         url,
-                        result: Ok(Box::new((d, qualities))),
-                    }
+                        found: d,
+                        qualities,
+                        kept: kept.clone(),
+                    }))
                 }
             }
             // A page's player may build its playlist's link in scripts,
@@ -839,12 +841,12 @@ impl Desktop {
                     error: e.into(),
                 }
             }
-            Err(e) => Msg::Discovered {
+            Err(e) => Msg::NotRead {
                 url,
-                result: Err(e.into()),
+                error: e.into(),
             },
         };
-        if !matches!(msg, Msg::ToName(_))
+        if !matches!(msg, Msg::ToName(_) | Msg::ToPick(_))
             && let Some(file) = &kept
         {
             reelgene_app::to_name::done(file);

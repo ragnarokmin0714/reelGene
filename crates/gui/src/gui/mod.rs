@@ -25,7 +25,7 @@ use reelgene_app::app::{App, OpenError};
 use reelgene_app::handoff::{self, Reply, Request};
 use reelgene_app::settings::Settings;
 use reelgene_core::detect::{self, Link};
-use reelgene_core::engine::{Command, Discovery, EpisodeId, Event, QualityOption, Target};
+use reelgene_core::engine::{Command, EpisodeId, Event, Target};
 use reelgene_core::failure::{Failure, FailureKind};
 use reelgene_core::net;
 use reelgene_core::store::NewJob;
@@ -52,10 +52,12 @@ pub(crate) enum Msg {
     /// A portable copy moved: the browser starts it here now, but has to
     /// load the extension again from this folder (`browser::Refreshed`).
     BrowserMoved(PathBuf),
-    /// A series, for the episode picker; or why a link could not be read.
-    Discovered {
+    /// A series, for the episode picker.
+    ToPick(Box<dialogs::ToPick>),
+    /// Why a link could not be read.
+    NotRead {
         url: Url,
-        result: Result<Box<(Discovery, Vec<QualityOption>)>, Failure>,
+        error: Failure,
     },
     /// A video the extension sent, read, for the window to name.
     ToName(Box<paste::ToName>),
@@ -398,19 +400,14 @@ impl Gui {
 
     fn message(&mut self, msg: Msg) {
         match msg {
-            Msg::Discovered { url, result } => {
+            Msg::ToPick(found) => {
+                self.grabbed.retain(|g| g.link.url != found.url);
+                self.waiting.push_back(desktop::Waiting::Pick(found));
+            }
+            Msg::NotRead { url, error } => {
                 self.grabbed.retain(|g| g.link.url != url);
-                match result {
-                    Ok(found) => {
-                        let (d, qualities) = *found;
-                        self.waiting
-                            .push_back(desktop::Waiting::Pick(Box::new((url, d, qualities))));
-                    }
-                    Err(e) => {
-                        let detail = format!("{}: {e}", net::redact(&url));
-                        self.toast_failure(&Failure::new(e.kind, detail));
-                    }
-                }
+                let detail = format!("{}: {error}", net::redact(&url));
+                self.toast_failure(&Failure::new(error.kind, detail));
             }
             Msg::ToName(link) => {
                 self.grabbed.retain(|g| g.link.url != link.url);
@@ -590,9 +587,7 @@ impl Gui {
         }
         self.dialog = match self.waiting.pop_front() {
             Some(desktop::Waiting::Pick(found)) => {
-                let (url, d, qualities) = *found;
-                let pick =
-                    dialogs::Pick::new(url, d, &self.settings, self.download_dir(), qualities);
+                let pick = dialogs::Pick::new(*found, &self.settings, self.download_dir());
                 Some(Dialog::Pick(Box::new(pick)))
             }
             Some(desktop::Waiting::Name(link)) => {
@@ -676,11 +671,14 @@ impl Gui {
                 self.dialog = Some(dialog);
             }
             Action::Close => {
-                // Added or cancelled: a video kept while reelgene was closed
+                // Added or cancelled: what was kept while reelgene was closed
                 // waits no more.
-                if let Some(Dialog::Paste(form)) = &self.dialog
-                    && let Some(file) = form.kept()
-                {
+                let kept = match &self.dialog {
+                    Some(Dialog::Paste(form)) => form.kept(),
+                    Some(Dialog::Pick(pick)) => pick.kept(),
+                    _ => None,
+                };
+                if let Some(file) = kept {
                     reelgene_app::to_name::done(file);
                 }
                 self.dialog = None;

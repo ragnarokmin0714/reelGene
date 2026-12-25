@@ -38,6 +38,17 @@ pub(crate) enum Field {
     Playlist,
 }
 
+/// A series or a post's pictures, read: what the picker opens on.
+pub(crate) struct ToPick {
+    pub(crate) url: Url,
+    pub(crate) found: Discovery,
+    /// Fewer than two: no choice to make.
+    pub(crate) qualities: Vec<QualityOption>,
+    /// The file it waited in while reelgene was closed (`to_name`), removed
+    /// when the picker closes.
+    pub(crate) kept: Option<PathBuf>,
+}
+
 /// Choosing episodes from a series: the multiselect from the design.
 pub(crate) struct Pick {
     url: Url,
@@ -51,16 +62,17 @@ pub(crate) struct Pick {
     qualities: Vec<(QualityOption, bool)>,
     folder: String,
     template: String,
+    kept: Option<PathBuf>,
 }
 
 impl Pick {
-    pub(crate) fn new(
-        url: Url,
-        discovery: Discovery,
-        settings: &Settings,
-        folder: PathBuf,
-        qualities: Vec<QualityOption>,
-    ) -> Self {
+    pub(crate) fn new(read: ToPick, settings: &Settings, folder: PathBuf) -> Self {
+        let ToPick {
+            url,
+            found: discovery,
+            qualities,
+            kept,
+        } = read;
         // Ticked to start with: the one the default quality would pick.
         let want = settings.quality();
         let start = reelgene_core::engine::choose(&qualities, want)
@@ -83,13 +95,23 @@ impl Pick {
                 .collect(),
             folder: folder.display().to_string(),
             template,
+            kept,
         }
+    }
+
+    pub(crate) fn kept(&self) -> Option<&Path> {
+        self.kept.as_deref()
     }
 
     /// Back to a queued discovery, when the window closes with the picker open.
     pub(crate) fn into_waiting(self) -> super::desktop::Waiting {
         let qualities = self.qualities.into_iter().map(|(q, _)| q).collect();
-        super::desktop::Waiting::Pick(Box::new((self.url, self.discovery, qualities)))
+        super::desktop::Waiting::Pick(Box::new(ToPick {
+            url: self.url,
+            found: self.discovery,
+            qualities,
+            kept: self.kept,
+        }))
     }
 
     fn choosing_quality(&self) -> bool {

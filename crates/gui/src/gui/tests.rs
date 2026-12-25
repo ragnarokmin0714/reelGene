@@ -2100,6 +2100,21 @@ mod screens {
         gui.model.running = true;
     }
 
+    fn picker(
+        g: &Gui,
+        url: Url,
+        found: reelgene_core::engine::Discovery,
+        qualities: Vec<reelgene_core::engine::QualityOption>,
+    ) -> super::super::dialogs::Pick {
+        let read = super::super::dialogs::ToPick {
+            url,
+            found,
+            qualities,
+            kept: None,
+        };
+        super::super::dialogs::Pick::new(read, &g.settings, g.download_dir())
+    }
+
     fn shoot(name: &str, theme: egui::Theme, language: &str, setup: impl FnOnce(&mut Gui)) {
         shoot_sized(name, [900.0, 640.0], theme, language, setup);
     }
@@ -2393,8 +2408,7 @@ mod screens {
                     size: Some(bitrate / 8 * 120),
                 })
                 .to_vec();
-            let pick =
-                super::super::dialogs::Pick::new(url, d, &g.settings, g.download_dir(), qualities);
+            let pick = picker(g, url, d, qualities);
             g.dialog = Some(super::super::Dialog::Pick(Box::new(pick)));
         });
         shoot_sized("pick-told", [900.0, 700.0], Dark, "zh-TW", |g| {
@@ -2425,8 +2439,7 @@ mod screens {
                     size: Some(bitrate / 8 * 120),
                 })
                 .to_vec();
-            let pick =
-                super::super::dialogs::Pick::new(url, d, &g.settings, g.download_dir(), qualities);
+            let pick = picker(g, url, d, qualities);
             g.dialog = Some(super::super::Dialog::Pick(Box::new(pick)));
         });
         shoot_sized("pick-post", [900.0, 560.0], Dark, "zh-TW", |g| {
@@ -2449,8 +2462,7 @@ mod screens {
             };
             let url = Url::parse("https://example.com/post/123").unwrap();
             // Files come in one quality: nothing to choose or tell.
-            let pick =
-                super::super::dialogs::Pick::new(url, d, &g.settings, g.download_dir(), Vec::new());
+            let pick = picker(g, url, d, Vec::new());
             g.dialog = Some(super::super::Dialog::Pick(Box::new(pick)));
         });
         shoot("settings-light", Light, "en", |g| {
@@ -2761,12 +2773,18 @@ fn a_posts_pictures_open_the_picker_and_become_one_job() {
     assert_eq!(titles, ["Spring #1", "Spring #3"]);
     assert_eq!(jobs[0].items, Items::Pictures);
 
-    // One sent while reelgene was closed opens the same.
+    // One sent while reelgene was closed opens the same, and is kept until
+    // it is added or cancelled: reelgene may be quit before.
     to_name::keep(&env.dir, &[Keep::Post(post("Autumn"))]).unwrap();
     d.read_kept();
     until(&mut h, "the second picker", |h| {
         h.query_by_label_contains("Autumn #3").is_some()
     });
+    settle(&mut h);
+    assert_eq!(to_name::waiting(&env.dir).len(), 1, "kept until picked");
+    h.get_by_label(EN.cancel).click();
+    settle(&mut h);
+    assert!(h.query_by_label(title).is_none(), "closed");
     assert!(to_name::waiting(&env.dir).is_empty());
 }
 
