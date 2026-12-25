@@ -994,6 +994,51 @@ impl Cues {
     }
 }
 
+/// A link the extension found on an awaited page, measured.
+#[derive(Debug, Clone)]
+pub(crate) struct Found {
+    pub link: handoff::Link,
+    pub secs: Option<f64>,
+    pub live: bool,
+    /// An advert, a preview or another version, by `sift`.
+    pub aside: bool,
+}
+
+/// Playlists are measured together, as the popup has them measured; video
+/// files are taken as they come.
+async fn found(http: &reelgene_core::http::Http, links: Vec<handoff::Link>) -> Vec<Found> {
+    let playlists: Vec<handoff::Link> = links
+        .iter()
+        .filter(|l| detect::classify(&l.url) == LinkKind::Playlist)
+        .cloned()
+        .collect();
+    let judged = if playlists.is_empty() {
+        Vec::new()
+    } else {
+        reelgene_app::browser::measure(http, &playlists).await
+    };
+    let mut judged = playlists
+        .iter()
+        .map(|l| &l.url)
+        .zip(judged)
+        .collect::<Vec<_>>();
+    links
+        .into_iter()
+        .map(|link| {
+            let at = judged.iter().position(|(url, _)| **url == link.url);
+            let judge = at.map(|i| judged.remove(i).1);
+            Found {
+                secs: judge.as_ref().and_then(|j| j.secs),
+                live: judge.as_ref().is_some_and(|j| j.live),
+                aside: judge
+                    .as_ref()
+                    .is_some_and(|j| matches!(j.verdict, "version" | "short" | "advert")),
+                link,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1054,49 +1099,4 @@ mod tests {
             "nothing happened"
         );
     }
-}
-
-/// A link the extension found on an awaited page, measured.
-#[derive(Debug, Clone)]
-pub(crate) struct Found {
-    pub link: handoff::Link,
-    pub secs: Option<f64>,
-    pub live: bool,
-    /// An advert, a preview or another version, by `sift`.
-    pub aside: bool,
-}
-
-/// Playlists are measured together, as the popup has them measured; video
-/// files are taken as they come.
-async fn found(http: &reelgene_core::http::Http, links: Vec<handoff::Link>) -> Vec<Found> {
-    let playlists: Vec<handoff::Link> = links
-        .iter()
-        .filter(|l| detect::classify(&l.url) == LinkKind::Playlist)
-        .cloned()
-        .collect();
-    let judged = if playlists.is_empty() {
-        Vec::new()
-    } else {
-        reelgene_app::browser::measure(http, &playlists).await
-    };
-    let mut judged = playlists
-        .iter()
-        .map(|l| &l.url)
-        .zip(judged)
-        .collect::<Vec<_>>();
-    links
-        .into_iter()
-        .map(|link| {
-            let at = judged.iter().position(|(url, _)| **url == link.url);
-            let judge = at.map(|i| judged.remove(i).1);
-            Found {
-                secs: judge.as_ref().and_then(|j| j.secs),
-                live: judge.as_ref().is_some_and(|j| j.live),
-                aside: judge
-                    .as_ref()
-                    .is_some_and(|j| matches!(j.verdict, "version" | "short" | "advert")),
-                link,
-            }
-        })
-        .collect()
 }
