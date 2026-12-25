@@ -1088,6 +1088,58 @@ fn a_long_title_leaves_the_buttons_in_the_window() {
     }
 }
 
+/// Drawing every row of a long queue on every frame made the window crawl.
+#[test]
+fn only_the_rows_in_sight_are_drawn_and_the_rest_keep_their_place() {
+    let env = env("long-queue");
+    let builder = Harness::builder().with_size([900.0, 640.0]);
+    let mut h = open_with(builder, desktop(&env, english(), false));
+    let height = |h: &Harness<'static, State>, job: i64| {
+        let id = egui::Id::unique(("card-height", job));
+        let kept: Option<(usize, f32)> = h.ctx.data(|d| d.get_temp(id));
+        kept.expect("a card seen").1
+    };
+    let drawn = |h: &Harness<'static, State>| h.query_all_by_label(EN.remove).count();
+    let scroll = |h: &mut Harness<'static, State>, by: f32| {
+        h.hover_at(egui::pos2(450.0, 400.0));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, by),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Default::default(),
+        });
+        h.run_steps(40);
+    };
+
+    let mut jobs: Vec<_> = (1..=20).map(|i| job_row(i, "Show", 100)).collect();
+    jobs.push(job_row(21, "The end", 4));
+    h.state_mut().gui().model.jobs = jobs;
+    settle(&mut h);
+    assert!(drawn(&h) < 40, "{} rows drawn of 2000", drawn(&h));
+    assert!(h.query_by_label("The end").is_none(), "out of sight");
+
+    // To the very end, past every row that was never drawn.
+    scroll(&mut h, -1e6);
+    let end = h.get_by_label("Episode 4").rect();
+    assert!(end.bottom() < 640.0, "the last row is in the window: {end}");
+    assert!(drawn(&h) < 40, "{} rows drawn of 2000", drawn(&h));
+    // The card before it, its first rows skipped, is as high as the first
+    // one, its last rows skipped, and as every row together would be.
+    let row = 38.0;
+    assert_eq!(height(&h, 20), height(&h, 1));
+    assert_eq!(height(&h, 1) - height(&h, 21), 96.0 * row);
+    // One that changes while it is far above the window is measured right.
+    h.state_mut().gui().model.jobs[0].episodes.pop();
+    h.run_steps(5);
+    assert_eq!(height(&h, 1) - height(&h, 21), 95.0 * row);
+
+    // And back: nothing moved.
+    scroll(&mut h, 1e6);
+    assert!(h.query_by_label("Episode 5").is_some());
+    assert!(h.query_by_label("The end").is_none());
+}
+
 #[test]
 fn the_counts_never_run_into_the_badge_beside_them() {
     for width in [480.0f32, 520.0, 560.0, 900.0] {

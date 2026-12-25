@@ -26,6 +26,8 @@ const STATUS_W: f32 = 270.0;
 /// Three icon buttons: a finished row's rename, folder and remove.
 const ACTIONS_W: f32 = 102.0;
 const ROW_H: f32 = 32.0;
+/// Rows drawn past each end of what is in sight.
+const OVERSCAN: f32 = 2.0;
 /// A card's title keeps this much before the badge beside it goes.
 const TITLE_MIN: f32 = 100.0;
 
@@ -226,8 +228,26 @@ fn body(g: &Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
                 return;
             }
             let now = ui.input(|i| i.time);
+            // Only what is in sight is drawn: a long queue took a frame's
+            // time several times over. A card out of sight is as high as it
+            // was when last seen; one never seen is drawn to find out.
+            let clip = ui.clip_rect().expand(OVERSCAN * ROW_H);
             for job in &g.model.jobs {
-                job_card(g.t, g.animate, job, now, ui, p, actions);
+                let id = egui::Id::unique(("card-height", job.id.0));
+                let rows = job.episodes.len();
+                let known: Option<(usize, f32)> = ui.data(|d| d.get_temp(id));
+                let top = ui.cursor().top();
+                match known {
+                    Some((n, height))
+                        if n == rows && (top + height < clip.top() || top > clip.bottom()) =>
+                    {
+                        ui.allocate_space(vec2(ui.available_width(), height));
+                    }
+                    _ => {
+                        let card = job_card(g.t, g.animate, job, now, ui, p, actions);
+                        ui.data_mut(|d| d.insert_temp(id, (rows, card.height())));
+                    }
+                }
                 ui.add_space(10.0);
             }
         });
@@ -422,7 +442,7 @@ fn job_card(
     ui: &mut egui::Ui,
     p: &Palette,
     actions: &mut Vec<Action>,
-) {
+) -> egui::Rect {
     let fade = if animate {
         ((now - job.born) / ENTER).clamp(0.0, 1.0) as f32
     } else {
@@ -520,12 +540,34 @@ fn job_card(
                             p.accent.gamma_multiply(0.7),
                         );
                     }
-                    for ep in &job.episodes {
+                    let rows = in_sight(ui, job.episodes.len());
+                    let stride = ROW_H + ui.spacing().item_spacing.y;
+                    let below = job.episodes.len() - rows.end;
+                    ui.add_space(rows.start as f32 * stride);
+                    for ep in &job.episodes[rows] {
                         episode_row(t, animate, ep, now, ui, p, actions);
+                    }
+                    if below > 0 {
+                        let space = below as f32 * stride - ui.spacing().item_spacing.y;
+                        ui.allocate_space(vec2(0.0, space));
                     }
                 });
         });
-    });
+    })
+    .response
+    .rect
+}
+
+/// Which of `n` rows, the first of them next in `ui`, are in sight: a few
+/// more at each end, so that Tab finds the next one to move to, and never
+/// none, as space alone does not make the card higher.
+fn in_sight(ui: &egui::Ui, n: usize) -> std::ops::Range<usize> {
+    let stride = ROW_H + ui.spacing().item_spacing.y;
+    let (top, clip) = (ui.cursor().top(), ui.clip_rect());
+    let rows_to = |y: f32| ((y - top) / stride).max(0.0);
+    let end = ((rows_to(clip.bottom()) + OVERSCAN).ceil() as usize).min(n);
+    let start = (rows_to(clip.top()) - OVERSCAN).max(0.0) as usize;
+    start.min(end.saturating_sub(1))..end
 }
 
 fn episode_row(
