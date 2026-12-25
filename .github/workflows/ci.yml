@@ -41,6 +41,13 @@ jobs:
       # The command-line-only build links no window toolkit, so features the
       # window switches on for everything else go missing here.
       - run: cargo clippy -p reelgene --no-default-features --all-targets --locked -- -D warnings
+      # Some tests compare the MP4s reelgene makes with ffmpeg's, and run a
+      # real ffmpeg where this names one.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          echo "REELGENE_TEST_FFMPEG=/usr/bin/ffmpeg" >> "$GITHUB_ENV"
       # Every failing test in one run, not just the first failing binary.
       - run: cargo test --workspace --locked --no-fail-fast
       # The browser extension's link detection; the runners have Node.

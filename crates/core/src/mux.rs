@@ -691,7 +691,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_full_disk_is_said_of_the_file_being_written() {
-        let part = scratch("concat").join("part.ts");
+        let dir = scratch("concat-full");
+        let part = dir.join("part.ts");
         std::fs::write(&part, vec![1; 3 << 20]).unwrap();
         // Every write to it says the disk is full.
         let out = Path::new("/dev/full");
@@ -702,6 +703,7 @@ mod tests {
             }
             other => panic!("expected an error, got {other:?}"),
         }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -932,10 +934,14 @@ mod tests {
     }
 
     /// With `REELGENE_TEST_FFMPEG` naming a real ffmpeg: it joins what
-    /// downloads are, and refuses a "segment" that is a concat script.
+    /// downloads are, and refuses a "segment" that is a concat script. CI's
+    /// Linux names one, and must: skipped there, nothing runs a real one.
     #[tokio::test]
     async fn a_real_ffmpeg_joins_media_and_refuses_a_disguised_script() {
         let Some(path) = std::env::var_os("REELGENE_TEST_FFMPEG").map(PathBuf::from) else {
+            let ci = cfg!(target_os = "linux") && std::env::var_os("GITHUB_ACTIONS").is_some();
+            assert!(!ci, "ci.yml no longer names an ffmpeg");
+            eprintln!("skipped: REELGENE_TEST_FFMPEG names no ffmpeg");
             return;
         };
         let ff = Ffmpeg::probe(&path).await.unwrap();
