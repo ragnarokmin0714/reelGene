@@ -18,6 +18,7 @@
   "notSetUp": { "message": "找不到 reelgene" },
   "hostError": { "message": "reelgene 沒有回應" },
   "hostUnstarted": { "message": "叫不起 reelgene" },
+  "refused": { "message": "reelgene 沒有收下：$WHY$", "placeholders": { "why": { "content": "$1" } } },
   "noReply": { "message": "reelgene 沒有回覆。" },
   "seeLog": { "message": "原因記在 reelgene 的紀錄裡：在 reelgene 打開設定，按「匯出問題回報」。" },
   "setUpHelp": { "message": "瀏覽器找不到 reelgene：還沒設定，或 reelgene 被搬到別處了。搬動過的話，找到 reelgene 從新位置打開一次就會自動修好；不記得放哪了，可以在電腦上搜尋「reelgene」（Windows：開始功能表或檔案總管）。不然請在 reelgene 打開 設定 → 瀏覽器，按「設定」或「重新設定」，或執行「reelgene browser install」。" },

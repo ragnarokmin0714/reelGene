@@ -924,7 +924,7 @@ impl Gui {
         let links = detect::find_links(&text);
         if links.is_empty() {
             self.input = text.trim().to_owned();
-            self.toast(format!("{}?", self.input), true);
+            self.toast(self.t.no_link(&self.input), true);
             return;
         }
         // Pasted by the user: local-network links are theirs to read.

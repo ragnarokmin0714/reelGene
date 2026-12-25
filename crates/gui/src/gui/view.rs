@@ -133,8 +133,7 @@ fn header(g: &mut Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>
                 if (clicked || entered) && !g.input.trim().is_empty() {
                     let links = detect::find_links(&g.input);
                     if links.is_empty() {
-                        let msg = format!("{}?", g.input.trim());
-                        g.toast(msg, true);
+                        g.toast(t.no_link(&g.input), true);
                     } else {
                         // Typed or pasted by hand: local-network links are the user's call.
                         actions.extend(links.into_iter().map(|l| Action::Read(l.url)));
@@ -321,7 +320,7 @@ fn grabbed(g: &Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
         for (i, page) in g.pages.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.set_min_height(ROW_H);
-                widgets::badge(ui, "page", p.weak);
+                widgets::badge(ui, t.kind_page, p.weak);
                 let url_w = (ui.available_width() - 420.0).max(100.0);
                 ui.allocate_ui_with_layout(
                     vec2(url_w, ROW_H),
@@ -376,9 +375,9 @@ fn grabbed(g: &Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
                         widgets::badge(ui, t.piece, p.warning).on_hover_text(t.piece_help)
                     }
                     (None, LinkKind::Playlist) => widgets::badge(ui, "m3u8", p.weak),
-                    (None, LinkKind::MediaFile) => widgets::badge(ui, "video", p.weak),
-                    (None, LinkKind::Picture) => widgets::badge(ui, "picture", p.weak),
-                    (None, LinkKind::Page) => widgets::badge(ui, "page", p.weak),
+                    (None, LinkKind::MediaFile) => widgets::badge(ui, t.kind_video, p.weak),
+                    (None, LinkKind::Picture) => widgets::badge(ui, t.kind_picture, p.weak),
+                    (None, LinkKind::Page) => widgets::badge(ui, t.kind_page, p.weak),
                 };
                 let url_w = (ui.available_width() - 260.0).max(120.0);
                 ui.allocate_ui_with_layout(
@@ -393,7 +392,8 @@ fn grabbed(g: &Gui, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
                                 .clone()
                                 .unwrap_or_else(|| net::redact(&item.link.url));
                             if b.live {
-                                line.push_str(" · live");
+                                line.push_str(" · ");
+                                line.push_str(t.live);
                             } else if let Some(secs) = b.secs {
                                 line.push_str(" · ");
                                 line.push_str(&super::paste::clock(secs));

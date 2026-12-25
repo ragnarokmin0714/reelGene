@@ -62,6 +62,11 @@ pub struct Text {
     pub open_in_browser_help: &'static str,
     pub open_again: &'static str,
     pub from_browser: &'static str,
+    /// What a detected link leads to.
+    pub kind_video: &'static str,
+    pub kind_picture: &'static str,
+    pub kind_page: &'static str,
+    pub live: &'static str,
     pub maybe_advert: &'static str,
     pub browser_found: fn(usize) -> String,
     pub rename: &'static str,
@@ -151,6 +156,8 @@ pub struct Text {
     pub select_all: &'static str,
     pub clear_input: &'static str,
     pub clipboard_empty: &'static str,
+    /// For what was typed or pasted (`Text::no_link`).
+    no_link_in: fn(&str) -> String,
     pub none: &'static str,
     pub range_hint: &'static str,
     pub apply: &'static str,
@@ -376,6 +383,10 @@ pub static EN: Text = Text {
     open_in_browser_help: "Its player may load the video only in a browser: open the page there and press play, and the reelgene extension sends what it plays back to this list",
     open_again: "Open again",
     from_browser: "browser",
+    kind_video: "video",
+    kind_picture: "picture",
+    kind_page: "page",
+    live: "live",
     maybe_advert: "advert?",
     browser_found: |n| match n {
         1 => "The browser found a video: it is in the list".to_owned(),
@@ -502,6 +513,7 @@ pub static EN: Text = Text {
     select_all: "Select all",
     clear_input: "Clear",
     clipboard_empty: "The clipboard holds no text",
+    no_link_in: |text| format!("No link in “{text}”: a link starts with http:// or https://"),
     none: "None",
     range_hint: "e.g. 1-10,15",
     apply: "Apply",
@@ -792,6 +804,10 @@ pub static ZH_TW: Text = Text {
     open_in_browser_help: "有些播放器只在瀏覽器裡才載入影片：在瀏覽器開啟這一頁並按播放，reelgene 擴充功能會把播放的影片送回這個清單",
     open_again: "再開一次",
     from_browser: "瀏覽器",
+    kind_video: "影片",
+    kind_picture: "圖片",
+    kind_page: "網頁",
+    live: "直播",
     maybe_advert: "廣告？",
     browser_found: |n| match n {
         1 => "瀏覽器找到 1 個影片，已列在清單裡".to_owned(),
@@ -912,6 +928,7 @@ pub static ZH_TW: Text = Text {
     select_all: "全選",
     clear_input: "清除",
     clipboard_empty: "剪貼簿裡沒有文字",
+    no_link_in: |text| format!("「{text}」裡沒有網址：網址要以 http:// 或 https:// 開頭"),
     none: "全不選",
     range_hint: "例如 1-10,15",
     apply: "套用",
@@ -1183,6 +1200,18 @@ impl Text {
         }
     }
 
+    /// That `text`, typed or pasted, holds no link. It may be a page of it:
+    /// its beginning is enough to know it by.
+    pub fn no_link(&self, text: &str) -> String {
+        const SHOWN: usize = 40;
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut shown: String = line.chars().take(SHOWN).collect();
+        if line.chars().nth(SHOWN).is_some() {
+            shown.push('…');
+        }
+        (self.no_link_in)(&shown)
+    }
+
     /// Why something failed, and what to do about it.
     pub fn failure<'a>(&self, failure: &'a Failure) -> &'a str {
         (self.why)(failure.kind).unwrap_or(&failure.detail)
@@ -1226,6 +1255,17 @@ mod tests {
             assert!((t.add_n)(5, Items::Pictures).contains('5'));
         }
         assert_ne!(EN.add, ZH_TW.add);
+    }
+
+    #[test]
+    fn what_holds_no_link_is_shown_by_its_beginning() {
+        let said = EN.no_link(" site.example/v \n");
+        assert!(said.contains("“site.example/v”") && said.contains("https://"));
+        let said = ZH_TW.no_link(&"字".repeat(5000));
+        assert!(
+            said.contains("字…」") && said.chars().count() < 100,
+            "{said}"
+        );
     }
 
     #[test]

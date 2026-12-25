@@ -357,7 +357,7 @@ fn the_paste_button_reads_the_copied_link_at_once() {
         "not a link at all",
         "left to look at"
     );
-    let _ = h.get_by_label("not a link at all?");
+    let _ = h.get_by_label(&EN.no_link("not a link at all"));
 
     copy("   ");
     h.get_by_label(EN.paste_button).click();

@@ -41,7 +41,9 @@ for (const el of document.querySelectorAll("[data-i18n]")) {
 async function ask(message) {
   try {
     const reply = await api.runtime.sendNativeMessage(HOST, { v: 1, ...message });
-    return reply || { ok: false, error: t("noReply") };
+    if (!reply) return { ok: false, error: t("noReply") };
+    // Its own reason is in English, as in its log.
+    return reply.ok ? reply : { ...reply, error: t("refused", reply.error || "") };
   } catch (err) {
     const text = String(err?.message || err);
     const trouble = hostTrouble(text);

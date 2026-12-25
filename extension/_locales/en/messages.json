@@ -18,6 +18,7 @@
   "notSetUp": { "message": "reelgene not found" },
   "hostError": { "message": "reelgene did not answer" },
   "hostUnstarted": { "message": "reelgene did not start" },
+  "refused": { "message": "reelgene did not take it: $WHY$", "placeholders": { "why": { "content": "$1" } } },
   "noReply": { "message": "reelgene gave no reply." },
   "seeLog": { "message": "reelgene logs what went wrong: in reelgene, Settings → Export a problem report." },
   "setUpHelp": { "message": "The browser cannot find reelgene: it is not set up yet, or reelgene was moved. If you moved it, open reelgene once from its new place and it mends this by itself; if you do not remember where it went, search your computer for “reelgene” (on Windows: the Start menu or File Explorer). Otherwise, in reelgene: Settings → Browser → Set up (or Set up again), or run “reelgene browser install”." },
