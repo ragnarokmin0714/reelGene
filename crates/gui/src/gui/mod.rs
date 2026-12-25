@@ -447,7 +447,7 @@ impl Gui {
             Msg::Offered { page, title, found } => self.offered(&page, title, found),
             Msg::Links(links) => {
                 for link in links {
-                    let known = self.model.has_source(&net::redact(&link.url))
+                    let known = self.model.has_source(&link.url)
                         || self.grabbed.iter().any(|g| g.link.url == link.url);
                     if !known {
                         self.grabbed.push(Grabbed {

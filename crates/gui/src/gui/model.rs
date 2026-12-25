@@ -4,7 +4,9 @@
 //! so it is tested without a window.
 
 use reelgene_core::engine::{EpisodeId, Event, JobId, JobView, Notice, Progress, Status};
+use reelgene_core::net;
 use std::path::PathBuf;
+use url::Url;
 
 #[derive(Debug, Clone)]
 pub struct JobRow {
@@ -12,7 +14,8 @@ pub struct JobRow {
     pub title: String,
     pub note: reelgene_core::store::QualityNote,
     pub items: reelgene_core::resolver::Items,
-    pub source: String,
+    /// `JobView::source_id`.
+    pub source_id: u64,
     pub out_dir: PathBuf,
     pub episodes: Vec<EpRow>,
     /// Seconds since start, for the fade-in.
@@ -211,8 +214,9 @@ impl Model {
     }
 
     /// Whether a link is already queued, so detecting it again adds nothing.
-    pub fn has_source(&self, redacted: &str) -> bool {
-        self.jobs.iter().any(|j| j.source == redacted)
+    pub fn has_source(&self, url: &Url) -> bool {
+        let id = net::fingerprint(url);
+        self.jobs.iter().any(|j| j.source_id == id)
     }
 
     fn episode_mut(&mut self, id: EpisodeId) -> Option<&mut EpRow> {
@@ -239,7 +243,7 @@ fn row(job: JobView, now: f64) -> JobRow {
         note: job.note,
         items: job.items,
         title: job.title,
-        source: job.source,
+        source_id: job.source_id,
         out_dir: job.out_dir,
         born: now,
         episodes: job
@@ -263,13 +267,18 @@ mod tests {
     use super::*;
     use reelgene_core::engine::EpisodeView;
 
+    fn link(id: i64) -> Url {
+        Url::parse(&format!("https://site.example/watch?v={id}")).unwrap()
+    }
+
     fn job(id: i64, eps: &[i64]) -> JobView {
         JobView {
             note: Default::default(),
             items: reelgene_core::resolver::Items::Episodes,
             id: JobId(id),
             title: format!("job{id}"),
-            source: format!("https://site.example/{id}"),
+            source: net::redact(&link(id)),
+            source_id: net::fingerprint(&link(id)),
             out_dir: PathBuf::from("/d"),
             episodes: eps
                 .iter()
@@ -382,7 +391,8 @@ mod tests {
         m.apply(Event::Added(job(1, &[1, 2])), 0.0);
         m.apply(Event::Added(job(1, &[1, 2])), 0.0);
         assert_eq!(m.jobs.len(), 1, "a repeated Added is harmless");
-        assert!(m.has_source("https://site.example/1"));
+        assert!(m.has_source(&link(1)));
+        assert!(!m.has_source(&link(2)), "another video of the same page");
         m.apply(
             Event::Removed {
                 job: JobId(1),

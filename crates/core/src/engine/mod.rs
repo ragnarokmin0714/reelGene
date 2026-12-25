@@ -370,6 +370,9 @@ pub struct JobView {
     pub items: crate::resolver::Items,
     /// Redacted: no query string.
     pub source: String,
+    /// Of the whole link (`net::fingerprint`): on many sites the query says
+    /// which video it is.
+    pub source_id: u64,
     pub out_dir: PathBuf,
     pub episodes: Vec<EpisodeView>,
 }
@@ -1383,6 +1386,7 @@ impl Scheduler {
             note: job.note,
             items: job.items,
             source: net::redact(&job.source),
+            source_id: net::fingerprint(&job.source),
             out_dir: job.out_dir.clone(),
             episodes: self
                 .slots

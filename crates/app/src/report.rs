@@ -234,6 +234,7 @@ mod tests {
             id: JobId(3),
             title: "劇".into(),
             source: "https://site.example/drama/1?…".into(),
+            source_id: 1,
             out_dir: root.join("dl"),
             episodes: vec![EpisodeView {
                 id: EpisodeId(7),

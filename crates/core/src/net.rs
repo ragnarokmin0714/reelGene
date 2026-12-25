@@ -26,6 +26,15 @@ pub fn redact(url: &Url) -> String {
     out
 }
 
+/// Tells a whole link, query and all, from another without showing any of it.
+/// Only for comparing within one run.
+pub fn fingerprint(url: &Url) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    url.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// True for anything that is not a public http(s) host: other schemes, hostnames
 /// that only resolve locally, and IP literals in private, loopback, link-local or
 /// shared address space. Decided from the URL alone — no DNS lookup, which would

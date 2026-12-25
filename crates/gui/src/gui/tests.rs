@@ -858,6 +858,23 @@ fn detected_links_are_listed_and_web_pages_are_not() {
     assert!(h.query_by_label_contains("Detected links").is_none());
 }
 
+/// Many sites tell their videos apart by the query alone.
+#[test]
+fn only_the_very_link_queued_is_not_listed_again() {
+    let env = env("grab-query");
+    let mut h = window(&env, english());
+    let link = |n: u8| format!("https://cdn.example/play.m3u8?id={n}");
+    let mut job = job_row(1, "The first", 1);
+    job.source_id = reelgene_core::net::fingerprint(&Url::parse(&link(1)).unwrap());
+    h.state_mut().gui().model.jobs = vec![job];
+    let copied = format!("{} {}", link(1), link(2));
+    h.state_mut().desktop.links(detect::find_links(&copied));
+    settle(&mut h);
+    let listed = &h.state_mut().gui().grabbed;
+    let listed: Vec<&str> = listed.iter().map(|g| g.link.url.as_str()).collect();
+    assert_eq!(listed, [link(2)]);
+}
+
 #[test]
 fn copied_links_wait_to_be_added_and_a_ts_piece_says_so() {
     let env = env("grab-wait");
@@ -1041,7 +1058,7 @@ fn job_row(id: i64, title: &str, episodes: i64) -> super::model::JobRow {
         title: title.into(),
         note: Default::default(),
         items: reelgene_core::resolver::Items::Episodes,
-        source: format!("https://site.example/{id}"),
+        source_id: 0,
         out_dir: "/videos".into(),
         episodes: (1..=episodes)
             .map(|i| super::model::EpRow {
@@ -2079,6 +2096,7 @@ mod screens {
                 id: JobId(1),
                 title: "霸道總裁的契約新娘".into(),
                 source: "https://example.com/drama/123".into(),
+                source_id: 0,
                 out_dir: "/home/me/Downloads/reelgene".into(),
                 episodes: vec![
                     ep(
@@ -2116,6 +2134,7 @@ mod screens {
                 id: JobId(2),
                 title: "Weekend trip vlog".into(),
                 source: "https://example.org/v/trip.m3u8".into(),
+                source_id: 0,
                 out_dir: "/home/me/Downloads/reelgene".into(),
                 episodes: vec![ep(7, "Weekend trip vlog", Status::Paused)],
             },
