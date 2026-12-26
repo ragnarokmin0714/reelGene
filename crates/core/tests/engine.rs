@@ -1832,7 +1832,9 @@ async fn a_queue_the_user_stopped_stays_stopped_when_the_hours_come() {
 /// video at `media`, refuses links with "drm" in them, asks to sign in for
 /// links with "agegate" unless given cookies with `SID` in them (then adds a
 /// renewed one, as sites do, and keeps a copy in `seen-cookies.txt`), and
-/// logs its arguments to `args.log`.
+/// logs its arguments to `args.log`. It does not know links that start with a
+/// language, nor any with "article" in them (says so) or "embed" (guesses,
+/// and takes the page's player for its video, as the real one does).
 #[cfg(unix)]
 fn fake_ytdlp(dir: &Path, media: &Url) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -1843,6 +1845,12 @@ fn fake_ytdlp(dir: &Path, media: &Url) -> PathBuf {
 printf '%s\n' "$*" >> '{log}'
 printf '%s %s\n' "$http_proxy" "$https_proxy" >> '{log}.proxy'
 for a; do url=$a; done
+case "$url" in
+  *article*) echo "ERROR: Unsupported URL: $url" >&2; exit 1 ;;
+  */zh-Hans/*|*embed*)
+    echo '{{"extractor_key":"Generic","title":"Clip - Site","ext":"html","protocol":"https","url":"https://site.example/player.html?v=1"}}'
+    exit ;;
+esac
 case "$url" in *drm*) echo 'ERROR: [x] This video is DRM protected' >&2; exit 1;; esac
 case "$url" in *agegate*)
   cookies=; prev=
@@ -2041,6 +2049,64 @@ async fn a_page_nobody_claims_goes_to_yt_dlp_and_downloads_with_the_engine() {
             link.is_some_and(|l| !l.contains(' ')),
             "the link comes after --: {line}"
         );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_language_in_a_link_does_not_hide_a_site_yt_dlp_knows() {
+    let cdn = FakeCdn::start().await;
+    let data = vec![7u8; 50_000];
+    cdn.serve("/clip.mp4", data.clone());
+    let dir = scratch("ytdlp-language");
+    let tool = official_ytdlp(&cdn, &dir, &cdn.url("/clip.mp4"));
+    let mut h = harness_with("ytdlp-language", with_ytdlp(tool)).await;
+
+    let series = Url::parse("https://site.example/zh-Hans/series/9?p=2").unwrap();
+    let found = h.engine.discover(&series, None).await.unwrap().found;
+    assert_eq!((found.title.as_str(), found.episodes.len()), ("Show", 2));
+    assert_eq!(
+        found.spec["url"], "https://site.example/series/9?p=2",
+        "asked for at once from now on"
+    );
+
+    // One queued before this was known: its recipe still has the language.
+    let page = cdn.url("/zh-Hans/watch/1");
+    let mut found = h.engine.discover(&page, None).await.unwrap();
+    assert_eq!(found.found.title, "Clip");
+    found.found.spec = serde_json::json!({ "url": page.as_str() });
+    let job = found.into_job(page.clone(), h.out());
+    let id = h.engine.add(job).await.unwrap();
+    let jobs = h.engine.snapshot().await.unwrap();
+    let ep = jobs.iter().find(|j| j.id == id).unwrap().episodes[0].id;
+    let output = h.done(ep).await;
+    assert_eq!(std::fs::read(output).unwrap(), data);
+
+    // The site known, its reason is the one to tell.
+    for (path, kind) in [
+        ("zh-Hans/drm/1", FailureKind::Drm),
+        ("zh-Hans/agegate/1", FailureKind::SignIn),
+        ("zh-Hans/article/1", FailureKind::NoVideo),
+    ] {
+        let page = Url::parse(&format!("https://site.example/{path}")).unwrap();
+        let e = h.engine.discover(&page, None).await.unwrap_err();
+        assert_eq!(e.kind(), kind, "{path}: {e}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_player_page_yt_dlp_takes_for_a_video_is_not_queued() {
+    let cdn = FakeCdn::start().await;
+    let dir = scratch("ytdlp-embed");
+    let tool = official_ytdlp(&cdn, &dir, &Url::parse("http://unused.example/").unwrap());
+    let h = harness_with("ytdlp-embed", with_ytdlp(tool)).await;
+    for path in ["embed/1", "en/embed/1", "article/1"] {
+        let page = Url::parse(&format!("https://site.example/{path}")).unwrap();
+        let e = h.engine.discover(&page, None).await.unwrap_err();
+        assert_eq!(e.kind(), FailureKind::NoVideo, "{path}: {e}");
     }
     std::fs::remove_dir_all(&dir).ok();
 }

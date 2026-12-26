@@ -57,6 +57,43 @@ impl YtDlp {
         Self { tool }
     }
 
+    /// What yt-dlp says of a link, and the link it said it of: the one given,
+    /// or that without its language. yt-dlp knows sites by how their links
+    /// look, and a language in one (`/zh-Hant/watch/1`) hides a site it does
+    /// know. Such a link is asked about once more without, and that answer
+    /// taken only from an extractor made for the site: another page may well
+    /// be at the shorter address.
+    async fn facts(&self, args: &[&str], url: &Url, cx: Ctx<'_>) -> Result<(Url, Value)> {
+        let first = self.run(args, url, cx.http, cx.cancel).await;
+        let unknown = match &first {
+            Ok(info) => by_guess(info),
+            Err(e) => e.kind() == FailureKind::NoVideo,
+        };
+        if unknown && let Some(plain) = without_language(url) {
+            log::info!(
+                "yt-dlp does not know {}; trying it without its language",
+                net::redact(url)
+            );
+            match self.run(args, &plain, cx.http, cx.cancel).await {
+                Ok(info) if !by_guess(&info) => return Ok((plain, info)),
+                Err(e @ (Error::Drm(_) | Error::Cancelled)) => return Err(e),
+                // It knows the site, then: this says more than the first.
+                Err(e) if matches!(e.kind(), FailureKind::SignIn | FailureKind::CookiesRefused) => {
+                    return Err(e);
+                }
+                _ => {}
+            }
+        }
+        let info = first?;
+        if is_a_page(&info) {
+            return Err(Error::Explained(
+                FailureKind::NoVideo,
+                "yt-dlp found only a web page with a player, not its video".into(),
+            ));
+        }
+        Ok((url.clone(), info))
+    }
+
     /// Without cookies first; with them only when yt-dlp says the video
     /// needs signing in, and cookies were imported (`cookies.rs`).
     async fn run(
@@ -151,6 +188,8 @@ impl YtDlp {
             }
             let kind = if why.contains("Requested format is not available") {
                 FailureKind::OtherFormat
+            } else if why.contains("Unsupported URL") {
+                FailureKind::NoVideo
             } else {
                 FailureKind::YtDlp
             };
@@ -228,9 +267,7 @@ impl Resolver for YtDlp {
     }
 
     async fn discover(&self, url: &Url, cx: Ctx<'_>) -> Result<Discovered> {
-        let info = self
-            .run(&["--flat-playlist"], url, cx.http, cx.cancel)
-            .await?;
+        let (url, info) = self.facts(&["--flat-playlist"], url, cx).await?;
         let title = text(&info, "title").unwrap_or("video").to_owned();
         let episodes = if info["_type"] == "playlist" {
             info["entries"]
@@ -295,11 +332,52 @@ impl Resolver for YtDlp {
             .flatten()
             .find_map(web_link)
             .ok_or_else(|| Error::resolver(ID, "the stored link is unreadable"))?;
-        let info = self
-            .run(&["--no-playlist", "-f", FORMAT], &page, cx.http, cx.cancel)
+        let (_, info) = self
+            .facts(&["--no-playlist", "-f", FORMAT], &page, cx)
             .await?;
         read_offer(&info).ok_or_else(nothing_usable)
     }
+}
+
+/// Whether yt-dlp had no extractor for the site and looked through the page
+/// as it would any other.
+fn by_guess(info: &Value) -> bool {
+    text(info, "extractor_key") == Some("Generic")
+}
+
+/// Whether the "video" is a web page. Pages name their embeddable player in
+/// `og:video`, which yt-dlp, guessing, hands on as if it were a file.
+fn is_a_page(info: &Value) -> bool {
+    matches!(text(info, "ext"), Some("html" | "htm"))
+}
+
+/// Languages sites put first in their links. Left out are codes that are as
+/// likely a word there (`id`, `is`, `my`, `no`, `so`, `to`).
+const LANGUAGES: [&str; 27] = [
+    "ar", "cs", "da", "de", "el", "en", "es", "fi", "fr", "he", "hi", "hu", "it", "ja", "ko", "ms",
+    "nl", "pl", "pt", "ro", "ru", "sv", "th", "tr", "uk", "vi", "zh",
+];
+
+/// The link without the language its path starts with (`en`, `pt-BR`,
+/// `zh-Hans`, `es-419`), if it does and goes on after it.
+fn without_language(url: &Url) -> Option<Url> {
+    let (first, rest) = url.path().strip_prefix('/')?.split_once('/')?;
+    let mut parts = first.split(['-', '_']);
+    let language = parts.next()?.to_ascii_lowercase();
+    // A script or a region, or both.
+    let tags: Vec<&str> = parts.collect();
+    let is_tag =
+        |t: &&str| (2..=4).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_alphanumeric());
+    if !LANGUAGES.contains(&language.as_str())
+        || tags.len() > 2
+        || !tags.iter().all(is_tag)
+        || rest.trim_matches('/').is_empty()
+    {
+        return None;
+    }
+    let mut plain = url.clone();
+    plain.set_path(&format!("/{rest}"));
+    Some(plain)
 }
 
 fn nothing_usable() -> Error {
@@ -620,6 +698,47 @@ mod tests {
         assert!(!why.contains("SECRET"), "{why}");
         let why = last_error(b"ERROR: [x] AbC123: Requested format is not available\n");
         assert_eq!(why, "[x] AbC123: Requested format is not available");
+    }
+
+    #[test]
+    fn a_language_is_taken_off_a_link_and_nothing_else_is() {
+        let plain = |path: &str| {
+            let url = Url::parse(&format!("https://site.example{path}")).unwrap();
+            without_language(&url).map(|u| u[url::Position::BeforePath..].to_owned())
+        };
+        for tag in [
+            "en",
+            "zh-Hans",
+            "zh-hant-tw",
+            "pt-BR",
+            "pt_br",
+            "es-419",
+            "JA",
+        ] {
+            assert_eq!(
+                plain(&format!("/{tag}/watch/a%2Fb/?p=2#t")).as_deref(),
+                Some("/watch/a%2Fb/?p=2#t"),
+                "{tag}"
+            );
+        }
+        for path in [
+            "/watch/1",
+            "/en",
+            "/en/",
+            "/en//",
+            "/",
+            "/tv/1",
+            "/my-list/1",
+            "/my/1",
+            "/english/1",
+            "/en-something/1",
+            "/en-/1",
+            "/watch/en/1",
+            "/de-a-b-c/1",
+            "/fr-été/1",
+        ] {
+            assert_eq!(plain(path), None, "{path}");
+        }
     }
 
     #[test]

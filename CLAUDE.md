@@ -127,6 +127,11 @@ which the engine already fetches and joins. Files for picture and sound each
 are read from its list of formats (next entry), and so are DASH pieces (the
 one after). Only RTMP, live DASH and the like left:
 `FailureKind::OtherFormat`.
+It knows sites by how links look, so a language in one (`/zh-Hans/…`) hid a
+site it knows (Roger, 2026-12-26): a link it only guesses at (`Generic`) is
+asked about once more without its language, and that answer taken only from a
+site's own extractor (`facts`). A guess that is a web page (`ext` html, the
+player named in `og:video`) is no video: said when added, not after three tries.
 The proxy in settings reaches it through the environment (`go_through`),
 not an argument, which everyone on the machine can read.
 
