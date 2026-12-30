@@ -25,7 +25,7 @@ mod title;
 pub mod ytdlp;
 
 use crate::error::{Error, Result};
-use crate::hls::{MediaPlaylist, Quality};
+use crate::hls::{Master, MediaPlaylist, Quality};
 use crate::http::Http;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -188,6 +188,9 @@ pub struct Whole {
     pub chunk: Option<u64>,
     /// As [`MediaFile::pieces`].
     pub pieces: Option<MediaPlaylist>,
+    /// The master playlist at `from.url`, when the resolver has read it: it
+    /// is not asked for again.
+    pub master: Option<Master>,
 }
 
 impl From<Resolved> for Offer {
@@ -198,6 +201,7 @@ impl From<Resolved> for Offer {
                 grade: Grade::default(),
                 chunk: None,
                 pieces: None,
+                master: None,
             }),
             apart: None,
         }

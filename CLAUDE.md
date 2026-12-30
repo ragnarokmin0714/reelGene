@@ -127,6 +127,15 @@ which the engine already fetches and joins. Files for picture and sound each
 are read from its list of formats (next entry), and so are DASH pieces (the
 one after). Only RTMP, live DASH and the like left:
 `FailureKind::OtherFormat`.
+The engine does not fetch that master again: `ytdlp::master` rebuilds it from
+the formats yt-dlp read there and hands it on (`Whole.master`). Sites give it
+to yt-dlp and answer reelgene 403, one of them only most of the time, though
+the playlists it names are open (Roger, 2026-12-30). Asking first and falling
+back was tried and dropped: a yes was followed by a no, and a resume that took
+the other way had another plan and started over. It is `None`, and the master
+asked for as before, where the formats leave a guess: sounds in several
+languages or by several names (only the master marks the usual one), pictures
+that may or may not have sound, no bitrate, DRM.
 It knows sites by how links look, so a language in one (`/zh-Hans/…`) hid a
 site it knows (Roger, 2026-12-26): a link it only guesses at (`Generic`) is
 asked about once more without its language, and that answer taken only from a

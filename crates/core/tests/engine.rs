@@ -1054,6 +1054,7 @@ fn whole_file(url: Url, height: u32) -> Whole {
         },
         chunk: None,
         pieces: None,
+        master: None,
     }
 }
 
@@ -1834,7 +1835,8 @@ async fn a_queue_the_user_stopped_stays_stopped_when_the_hours_come() {
 /// renewed one, as sites do, and keeps a copy in `seen-cookies.txt`), and
 /// logs its arguments to `args.log`. It does not know links that start with a
 /// language, nor any with "article" in them (says so) or "embed" (guesses,
-/// and takes the page's player for its video, as the real one does).
+/// and takes the page's player for its video, as the real one does). With an
+/// `answer.json` beside it, that is what it says of a video instead.
 #[cfg(unix)]
 fn fake_ytdlp(dir: &Path, media: &Url) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -1868,9 +1870,11 @@ case "$*" in
       *series*) echo '{{"_type":"playlist","title":"Show","entries":[{{"url":"https://site.example/ep1","title":"One"}},{{"url":"not-a-link"}},{{"url":"https://site.example/ep2"}}]}}' ;;
       *) echo '{{"title":"Clip"}}' ;;
     esac ;;
-  *) echo '{{"protocol":"http","url":"{media}","http_headers":{{"Referer":"https://site.example/"}}}}' ;;
+  *) cat '{answer}' 2>/dev/null ||
+     echo '{{"protocol":"http","url":"{media}","http_headers":{{"Referer":"https://site.example/"}}}}' ;;
 esac
 "#,
+        answer = dir.join("answer.json").display(),
         log = log.display(),
         seen = dir.join("seen-cookies.txt").display()
     );
@@ -2050,6 +2054,132 @@ async fn a_page_nobody_claims_goes_to_yt_dlp_and_downloads_with_the_engine() {
             "the link comes after --: {line}"
         );
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A video of 16 seconds in HLS, as yt-dlp lists it: two pictures and the
+/// sound in playlists of their own (`/<track>.m3u8`), all named in a master
+/// that is refused.
+#[cfg(unix)]
+fn put_lists(cdn: &FakeCdn) -> Value {
+    let format = |track: &str, more: Value| {
+        put_pieces(cdn, "hls", track);
+        let mut list = format!("#EXTM3U\n#EXT-X-MAP:URI=\"hls/{track}/init\"\n");
+        for i in 0..PIECES {
+            list.push_str(&format!("#EXTINF:4.0,\nhls/{track}/{i}\n"));
+        }
+        list.push_str("#EXT-X-ENDLIST\n");
+        let path = format!("/{track}.m3u8");
+        cdn.serve(&path, list);
+        let mut format = json!({
+            "format_id": format!("hls-{track}"),
+            "protocol": "m3u8_native",
+            "ext": "mp4",
+            "url": cdn.url(&path).as_str(),
+            "manifest_url": cdn.url("/master.m3u8").as_str(),
+            "http_headers": { "Referer": "https://site.example/" },
+        });
+        let more = more.as_object().unwrap().clone();
+        format.as_object_mut().unwrap().extend(more);
+        format
+    };
+    let picture = |height: u32, tbr: f64| {
+        let more = json!({
+            "height": height, "tbr": tbr, "vcodec": "avc1.64001f", "acodec": "none",
+        });
+        format(&height.to_string(), more)
+    };
+    // Neither the codec of the sound nor its bitrate is known.
+    let sound = |track: &str, note: &str| {
+        let more = json!({ "vcodec": "none", "acodec": null, "format_note": note });
+        format(track, more)
+    };
+    let sounds = [sound("poor", "Main, low"), sound("sound", "Main, high")];
+    let (low, high) = (picture(288, 400.0), picture(720, 2_000.0));
+    let mut info = high.clone();
+    info["formats"] = json!([sounds[0], sounds[1], low, high]);
+    cdn.serve(
+        "/master.m3u8",
+        "#EXTM3U\n\
+         #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Main\",DEFAULT=YES,URI=\"poor.m3u8\"\n\
+         #EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=512x288,AUDIO=\"a\"\n288.m3u8\n",
+    );
+    cdn.fail("/master.m3u8", vec![Fault::Status(403, None); 20]);
+    info
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_master_playlist_yt_dlp_has_read_is_not_asked_for_again() {
+    let cdn = FakeCdn::start().await;
+    let info = put_lists(&cdn);
+    let dir = scratch("ytdlp-master");
+    let tool = official_ytdlp(&cdn, &dir, &Url::parse("http://unused.example/").unwrap());
+    let answer = |info: &Value| std::fs::write(dir.join("answer.json"), info.to_string()).unwrap();
+    answer(&info);
+    let mut h = harness_with("ytdlp-master", with_ytdlp(tool)).await;
+
+    let page = cdn.url("/watch/1");
+    let found = h.engine.discover(&page, None).await.unwrap();
+    let options = h.engine.qualities(&page, &found).await.unwrap();
+    let got: Vec<_> = options.iter().map(|o| (o.height, o.size)).collect();
+    assert_eq!(
+        got,
+        [(720, Some(4_000_000)), (288, Some(800_000))],
+        "bits a second x 16 s / 8"
+    );
+
+    // Its links run out midway: the pieces it has are not fetched again.
+    cdn.fail("/hls/720/3", [Fault::Late(Duration::from_millis(500), 403)]);
+    let ep = add_found(&h, &page).await;
+    let mut notices = Vec::new();
+    while notices.len() < 2 {
+        let event = h.until("a notice", |e| matches!(e, Event::Notice { .. }));
+        if let Event::Notice { notice, .. } = event.await {
+            notices.push(notice);
+        }
+    }
+    let [
+        Notice::UrlExpired { attempt: 1 },
+        Notice::AudioSeparate { path: sound, .. },
+    ] = &notices[..]
+    else {
+        panic!("one renewal, then the sound beside: {notices:?}");
+    };
+    let output = h.done(ep).await;
+    assert_eq!(std::fs::read(&output).unwrap(), joined("720"));
+    assert_eq!(std::fs::read(sound).unwrap(), joined("sound"));
+    assert_eq!(cdn.hits("/hls/720/0").len(), 1, "the same encode as before");
+    assert!(cdn.hits("/hls/288/0").is_empty());
+    for path in ["/720.m3u8", "/hls/720/0", "/hls/sound/0"] {
+        let hit = &cdn.hits(path)[0];
+        assert_eq!(hit.headers["referer"], "https://site.example/", "{path}");
+    }
+    assert!(cdn.hits("/master.m3u8").is_empty());
+
+    // Two languages: only the master says which is the usual, so it is asked.
+    let mut dubbed = info.clone();
+    dubbed["formats"][0]["language"] = json!("fr");
+    answer(&dubbed);
+    let ep = add_found(&h, &cdn.url("/watch/2")).await;
+    let error = h.failed(ep).await;
+    assert!(error.contains("403"), "{error}");
+    assert!(!cdn.hits("/master.m3u8").is_empty());
+
+    // A public page's playlists may not be on the local network.
+    let mut public = info;
+    let master = "https://cdn.example/master.m3u8";
+    for f in public["formats"].as_array_mut().unwrap() {
+        f["manifest_url"] = json!(master);
+    }
+    public["manifest_url"] = json!(master);
+    answer(&public);
+    let asked = cdn.hits("/720.m3u8").len();
+    let page = Url::parse("https://site.example/watch/3").unwrap();
+    let ep = add_found(&h, &page).await;
+    let error = h.failed(ep).await;
+    assert!(error.contains("into the local network"), "{error}");
+    assert_eq!(cdn.hits("/720.m3u8").len(), asked);
     std::fs::remove_dir_all(&dir).ok();
 }
 

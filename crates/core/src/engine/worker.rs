@@ -15,7 +15,7 @@ use crate::http::{FileDownload, Transfer};
 use crate::mux;
 use crate::net;
 use crate::paths::{self, NameVars};
-use crate::resolver::{Ctx, MediaFile, MediaKind, Pick, Resolved, Resolver, Whole};
+use crate::resolver::{Ctx, MediaFile, MediaKind, Pick, Resolver, Whole};
 use crate::store::{EpisodeId, EpisodeRecord, JobRecord, Track};
 use futures::StreamExt;
 use serde::Serialize;
@@ -110,7 +110,7 @@ pub(super) async fn run(
                 w.follow(&job.source, &whole.from.url)?;
                 match (whole.pieces.take(), whole.from.kind) {
                     (Some(pieces), _) => w.whole_pieces(whole, pieces).await,
-                    (None, MediaKind::Hls) => w.playlist(&whole.from, resolver).await,
+                    (None, MediaKind::Hls) => w.playlist(&whole, resolver).await,
                     (None, MediaKind::File) => w.file(&whole).await,
                 }
             }
@@ -275,11 +275,11 @@ fn runs<'a>(m: &'a MediaPlaylist, inits: &'a [Init]) -> Vec<Run<'a>> {
 type KeyCache = Mutex<HashMap<Url, [u8; 16]>>;
 
 impl Worker<'_> {
-    async fn playlist(&mut self, r: &Resolved, resolver: &dyn Resolver) -> Result<PathBuf> {
-        let http = &self.sh.http;
+    async fn playlist(&mut self, whole: &Whole, resolver: &dyn Resolver) -> Result<PathBuf> {
+        let (http, r) = (&self.sh.http, &whole.from);
         let headers = &r.headers;
-        let text = super::playlist_text(resolver, &self.job.spec, r, http, self.cancel).await?;
-        let (main, audio, variant) = match hls::parse(&text, &r.url)? {
+        let list = super::playlist(resolver, &self.job.spec, whole, http, self.cancel).await?;
+        let (main, audio, variant) = match list {
             Playlist::Media(m) => (*m, None, None),
             Playlist::Master(master) => {
                 let v = hls::select_variant(&master.variants, self.job.quality).clone();

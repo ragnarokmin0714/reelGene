@@ -19,7 +19,7 @@ use super::{
 use crate::cookies;
 use crate::error::{Error, Result};
 use crate::failure::FailureKind;
-use crate::hls::{InitSection, MediaPlaylist, Segment};
+use crate::hls::{AudioRendition, InitSection, Master, MediaPlaylist, Segment, Variant};
 use crate::http::{Http, Proxy};
 use crate::net;
 use crate::tools::YtDlpTool;
@@ -39,8 +39,8 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 /// A very long playlist's JSON is a few MB; anything far past that is not.
 const MAX_OUTPUT: usize = 64 << 20;
 /// One file with both picture and sound, as a plain download or HLS; else
-/// any HLS video, for its master playlist: that lists the sound as audio
-/// renditions, which the engine fetches and joins like any other playlist's.
+/// any HLS video, for its master playlist (`master`): that lists the sound as
+/// audio renditions, which the engine fetches and joins like any other's.
 /// The rest only keeps yt-dlp from failing: files for picture and sound each
 /// are read from its list of all formats (`apart`), whatever it picked.
 const FORMAT: &str =
@@ -432,8 +432,89 @@ fn whole(info: &Value) -> Option<Whole> {
         },
         grade: grade(info, info, in_pieces.as_ref()),
         chunk: chunk(info),
+        master: (kind == MediaKind::Hls && in_pieces.is_none())
+            .then(|| master(info))
+            .flatten(),
         pieces: in_pieces,
     })
+}
+
+/// The master playlist the picked format is from, as yt-dlp read it. Some
+/// sites give it to yt-dlp and refuse it to reelgene, or do so now and then,
+/// but not the playlists it names; and yt-dlp does not ask for it again
+/// either. `None` where its list leaves something to guess: the engine then
+/// asks for the master itself.
+fn master(info: &Value) -> Option<Master> {
+    const SOUND: &str = "sound";
+    let from = text(info, "manifest_url")?;
+    let (mut variants, mut sounds, mut unsure) = (Vec::new(), Vec::new(), false);
+    for f in info["formats"].as_array()? {
+        let hls = text(f, "protocol").is_some_and(|p| p.contains("m3u8"));
+        if !hls || text(f, "manifest_url") != Some(from) {
+            continue;
+        }
+        // What is read there says which DRM it is.
+        if f["has_drm"] == true {
+            return None;
+        }
+        let url = text(f, "url").and_then(web_link)?;
+        let silent = match (text(f, "vcodec"), text(f, "acodec")) {
+            (Some("none"), Some("none")) => continue,
+            // It often cannot tell the codec of a sound by itself.
+            (Some("none"), _) => {
+                sounds.push(f);
+                continue;
+            }
+            (_, sound) => {
+                unsure |= sound.is_none();
+                sound == Some("none")
+            }
+        };
+        // Rounded: `tbr` is the master's own figure over a thousand, and
+        // what is on the disk is known by it.
+        let bandwidth = f["tbr"].as_f64().map(|k| (k * 1000.0).round() as u64);
+        variants.push(Variant {
+            // A single playlist, not a master.
+            url: Some(url).filter(|u| u.as_str() != from)?,
+            bandwidth: bandwidth.filter(|b| *b > 0)?,
+            average_bandwidth: None,
+            height: height(f),
+            codecs: text(f, "vcodec").map(str::to_owned),
+            audio_group: silent.then(|| SOUND.to_owned()),
+        });
+    }
+    // Whether those have sound of their own is a guess with some beside them.
+    if unsure && !sounds.is_empty() {
+        return None;
+    }
+    let audio = match sounds.as_slice() {
+        [] => Vec::new(),
+        [first, rest @ ..] => {
+            // In several languages, only the master says which is the usual.
+            if rest.iter().any(|s| voice(s) != voice(first)) {
+                return None;
+            }
+            let url = text(sound(&sounds)?, "url").and_then(web_link)?;
+            vec![AudioRendition {
+                group: SOUND.to_owned(),
+                name: SOUND.to_owned(),
+                language: text(first, "language").map(str::to_owned),
+                default: true,
+                url: Some(url),
+            }]
+        }
+    };
+    (!variants.is_empty()).then_some(Master { variants, audio })
+}
+
+/// Which sound it is, whatever its quality: its language and its name in the
+/// playlist, which yt-dlp follows with the quality (`Main, high`).
+fn voice(sound: &Value) -> (Option<&str>, Option<&str>) {
+    let note = text(sound, "format_note");
+    (
+        text(sound, "language"),
+        note.map(|n| n.split_once(", ").map_or(n, |(name, _)| name)),
+    )
 }
 
 /// yt-dlp's name for a format that comes in pieces (DASH).
@@ -1024,6 +1105,101 @@ mod tests {
         live["is_live"] = true.into();
         assert!(read_offer(&live).is_none());
         assert_eq!(nothing_usable().kind(), FailureKind::OtherFormat);
+    }
+
+    #[test]
+    fn a_master_playlist_is_known_from_its_formats() {
+        const FROM: &str = "https://cdn.example/master.m3u8";
+        let hls = |id: &str, more: Value| {
+            let mut f = json!({
+                "format_id": id, "protocol": "m3u8_native", "has_drm": false,
+                "url": format!("https://cdn.example/{id}.m3u8"), "manifest_url": FROM,
+            });
+            f.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            f
+        };
+        let picture = |id: &str, acodec: Value, tbr: f64| {
+            let height = id.parse::<u32>().unwrap();
+            let more =
+                json!({ "vcodec": "avc1.64001f", "acodec": acodec, "tbr": tbr, "height": height });
+            hls(id, more)
+        };
+        let sound = |id: &str, language: Value, note: &str| {
+            let more = json!({
+                "vcodec": "none", "acodec": null, "language": language, "format_note": note,
+            });
+            hls(id, more)
+        };
+        let read = |formats: &[Value]| {
+            let mut info = formats.last().unwrap().clone();
+            info["formats"] = json!(formats);
+            master(&info)
+        };
+        let (low, high) = (
+            sound("low", Value::Null, "Main, low"),
+            sound("high", Value::Null, "Main, high"),
+        );
+        let silent = [
+            picture("360", json!("none"), 460.56),
+            picture("720", json!("none"), 2149.281),
+        ];
+        let with = |sounds: &[&Value]| {
+            let sounds = sounds.iter().map(|s| (*s).clone());
+            sounds.chain(silent.clone()).collect::<Vec<_>>()
+        };
+
+        let m = read(&with(&[&low, &high])).unwrap();
+        let got: Vec<_> = m.variants.iter().map(|v| (v.height, v.bandwidth)).collect();
+        assert_eq!(
+            got,
+            [(Some(360), 460_560), (Some(720), 2_149_281)],
+            "as the master says it"
+        );
+        for v in &m.variants {
+            let sound = crate::hls::audio_for(&m, v).unwrap().url.clone().unwrap();
+            assert_eq!(sound.path(), "/high.m3u8", "the best of one sound");
+        }
+
+        // Sound in every picture: nothing to fetch beside.
+        let whole = [
+            picture("360", json!("mp4a.40.2"), 500.0),
+            picture("720", Value::Null, 900.0),
+        ];
+        let m = read(&whole).unwrap();
+        assert!(m.audio.is_empty() && m.variants.iter().all(|v| v.audio_group.is_none()));
+
+        // Left for the master itself to say.
+        let french = sound("fr", json!("fr"), "Main, high");
+        assert!(
+            read(&with(&[&low, &french])).is_none(),
+            "which language is the usual"
+        );
+        let comments = sound("comments", Value::Null, "Commentary, high");
+        assert!(
+            read(&with(&[&low, &comments])).is_none(),
+            "nor which of two sounds"
+        );
+        let mut unsure = with(&[&high]);
+        unsure[1]["acodec"] = Value::Null;
+        assert!(read(&unsure).is_none(), "whether a picture has sound");
+        let mut locked = with(&[&high]);
+        locked[1]["has_drm"] = true.into();
+        assert!(read(&locked).is_none(), "which DRM");
+        let mut unrated = with(&[&high]);
+        unrated[1]["tbr"] = Value::Null;
+        assert!(read(&unrated).is_none(), "how rich a picture is");
+        let mut single = picture("720", json!("mp4a.40.2"), 900.0);
+        single["url"] = FROM.into();
+        assert!(read(&[single]).is_none(), "one playlist is no master");
+
+        // Another master's formats are not its own.
+        let mut other = picture("1080", json!("none"), 4000.0);
+        other["manifest_url"] = "https://cdn.example/other.m3u8".into();
+        let mut formats = vec![other];
+        formats.extend(with(&[&high]));
+        assert_eq!(read(&formats).unwrap().variants.len(), 2);
     }
 
     #[test]

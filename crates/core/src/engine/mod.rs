@@ -209,21 +209,24 @@ impl Discovery {
     }
 }
 
-/// The playlist a resolve led to: held in the recipe (a pasted one), else
-/// fetched from where it points.
-pub(crate) async fn playlist_text(
+/// The playlist a resolve led to: read by the resolver already, held in the
+/// recipe (a pasted one), else fetched from where it points.
+pub(crate) async fn playlist(
     resolver: &dyn Resolver,
     spec: &serde_json::Value,
-    resolved: &crate::resolver::Resolved,
+    whole: &crate::resolver::Whole,
     http: &Http,
     cancel: &CancellationToken,
-) -> Result<String> {
-    match resolver.playlist_text(spec) {
-        Some(text) => Ok(text.to_owned()),
-        None => {
-            http.get_text(&resolved.url, &resolved.headers, cancel)
-                .await
-        }
+) -> Result<crate::hls::Playlist> {
+    use crate::hls::{Playlist, parse};
+    let from = &whole.from;
+    match (&whole.master, resolver.playlist_text(spec)) {
+        (Some(master), _) if !master.variants.is_empty() => Ok(Playlist::Master(master.clone())),
+        (_, Some(text)) => parse(text, &from.url),
+        _ => parse(
+            &http.get_text(&from.url, &from.headers, cancel).await?,
+            &from.url,
+        ),
     }
 }
 
@@ -596,7 +599,7 @@ impl Engine {
         if let Some(whole) = offer.whole {
             let more = match whole.from.kind {
                 MediaKind::Hls if whole.pieces.is_none() => {
-                    self.variants(source, r, found, &whole.from).await?
+                    self.variants(source, r, found, &whole).await?
                 }
                 // One thing by itself leaves nothing to choose.
                 _ if options.is_empty() => Vec::new(),
@@ -614,16 +617,17 @@ impl Engine {
         source: &Url,
         r: &dyn Resolver,
         found: &Discovery,
-        resolved: &crate::resolver::Resolved,
+        whole: &crate::resolver::Whole,
     ) -> Result<Vec<QualityOption>> {
         use crate::hls::{self, Playlist, Quality};
+        let resolved = &whole.from;
         if !net::may_follow(source, &resolved.url) {
             return Ok(Vec::new());
         }
         let http = &self.shared.http;
         let cancel = CancellationToken::new();
-        let text = playlist_text(r, &found.found.spec, resolved, http, &cancel).await?;
-        let Playlist::Master(master) = hls::parse(&text, &resolved.url)? else {
+        let list = playlist(r, &found.found.spec, whole, http, &cancel).await?;
+        let Playlist::Master(master) = list else {
             return Ok(Vec::new());
         };
         if master.variants.iter().any(|v| v.height.is_none()) {
