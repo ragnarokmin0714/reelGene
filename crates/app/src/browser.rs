@@ -391,10 +391,13 @@ fn stale(r: &Registration, exe: &Path) -> bool {
 
 /// Whether this program came from a place that is gone, with the extension's
 /// folder inside its own folder: then the folder the browser loaded the
-/// extension from is gone too.
+/// extension from is gone too. Not when only the program's name changed.
 fn carried(status: &Status, exe: &Path) -> bool {
     let moved = status.browsers.iter().any(|(_, r)| match r {
-        Registration::Elsewhere(p) => !p.exists() && !names_this(p, exe),
+        Registration::Elsewhere(p) => {
+            let place = plain_path(p.clone());
+            !p.exists() && !names_this(p, exe) && place.parent() != exe.parent()
+        }
         Registration::Lost(_) => true,
         _ => false,
     });
@@ -1284,7 +1287,14 @@ mod tests {
         let apart = root.join("appdata").join(EXTENSION_DIR);
         assert!(!carried(&status(apart, &gone), &here));
         assert!(!carried(&status(beside.clone(), &other), &here));
-        assert!(!carried(&status(beside, &Registration::Here), &here));
+        assert!(!carried(
+            &status(beside.clone(), &Registration::Here),
+            &here
+        ));
+        // Renamed where it is: pointed here, and the folder is still there.
+        let renamed = Registration::Elsewhere(here.with_file_name("reelgene-windows-x64.exe"));
+        assert!(stale(&renamed, &here));
+        assert!(!carried(&status(beside, &renamed), &here));
         let _ = std::fs::remove_dir_all(&root);
     }
 
