@@ -10,12 +10,6 @@
 # Only a direct dependency going unmaintained fails the build; deeper ones
 # are for the crates that pull them in to replace.
 unmaintained = "workspace"
-ignore = [
-    # The advisory names only zbus 6.9.0 as fixed, but 5.19.1 has the fix too
-    # (its changelog says so), and crates/gui asks for no less. Take this out
-    # once the advisory lists it: cargo-deny then says it matches nothing.
-    { id = "RUSTSEC-2026-0724", reason = "fixed in zbus 5.19.1, the least version crates/gui takes" },
-]
 
 [licenses]
 # Everything permissive; OFL and the Ubuntu font licence cover egui's

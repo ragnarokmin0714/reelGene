@@ -36,7 +36,7 @@ screenshots = ["dep:egui_kittest"]
 # Tray over D-Bus (StatusNotifierItem): pure Rust, no GTK.
 ksni = "0.3.6"
 # Notifications over D-Bus: the same zbus ksni uses, so nothing new.
-zbus = { version = "5.19.1", default-features = false, features = ["tokio"] }
+zbus = { version = "5.19.2", default-features = false, features = ["tokio"] }
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.26.1"
