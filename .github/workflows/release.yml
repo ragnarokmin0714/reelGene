@@ -4,6 +4,9 @@ name: Release
 # them and their SHA-256 checksums, ready to download. A tag with a `-`
 # (v0.1.0-rc.1) is a pre-release: downloadable, but never shown as the
 # latest. A manual run builds the same files as workflow artifacts only.
+#
+# The files are named by system and processor, never by version: a new one
+# replaces the old, and a browser starts reelgene by the file's path.
 on:
   push:
     tags: ["v*"]
@@ -36,7 +39,7 @@ jobs:
         shell: bash
         run: echo "REELGENE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
       - run: cargo build --release --locked -p reelgene
-      - run: Copy-Item target/release/reelgene.exe reelgene.exe
+      - run: Copy-Item target/release/reelgene.exe reelgene-windows-x64.exe
       # The file about to ship, started as Chrome starts the extension's
       # native messaging host: through cmd.exe by the path its manifest
       # names, and directly. A release build is a GUI program on Windows,
@@ -45,11 +48,11 @@ jobs:
       # goes wrong. Fails the release if it does.
       - name: Answer the browser as shipped
         shell: bash
-        run: REELGENE_SHIPPED="$PWD/reelgene.exe" cargo test --release --locked -p reelgene --test cli shipped
+        run: REELGENE_SHIPPED="$PWD/reelgene-windows-x64.exe" cargo test --release --locked -p reelgene --test cli shipped
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: reelgene-windows
-          path: reelgene.exe
+          name: reelgene-windows-x64
+          path: reelgene-windows-x64.exe
           if-no-files-found: error
           # From a tag only handed to the release job (the release keeps
           # the files); a run by hand has no release, so keep its builds.
@@ -61,9 +64,9 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            file: reelgene-x86_64-linux
+            file: reelgene-linux-x64
           - target: aarch64-unknown-linux-gnu
-            file: reelgene-aarch64-linux
+            file: reelgene-linux-arm64
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,9 +108,9 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-24.04
-            file: reelgene-x86_64-linux
+            file: reelgene-linux-x64
           - runner: ubuntu-24.04-arm
-            file: reelgene-aarch64-linux
+            file: reelgene-linux-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

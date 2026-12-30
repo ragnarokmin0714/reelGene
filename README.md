@@ -81,8 +81,13 @@ Download from the releases page:
 
 | System | File |
 |---|---|
-| Windows 10/11 (x86-64) | `reelgene.exe` |
-| Linux x86-64 / ARM64 | `reelgene-x86_64-linux`, `reelgene-aarch64-linux` |
+| Windows 10/11 (x86-64) | `reelgene-windows-x64.exe` |
+| Linux x86-64 / ARM64 | `reelgene-linux-x64`, `reelgene-linux-arm64` |
+
+The names stay the same from one version to the next: put the new file in
+place of the old one. Up to 0.1.0-rc.35 they were `reelgene.exe` and
+`reelgene-x86_64-linux` or `reelgene-aarch64-linux`; delete such a file, or
+the browser goes on starting it.
 
 Each release lists SHA-256 checksums. The Linux builds run on any
 distribution with glibc 2.31 or newer (Ubuntu 20.04+, Debian 11+, RHEL and

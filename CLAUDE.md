@@ -955,7 +955,11 @@ when winit is upgraded.
 
 A `v*` tag runs `.github/workflows/release.yml`: Windows x86-64 built
 natively, Linux x86-64 and ARM64 with `cargo zigbuild` against glibc 2.31, all
-published as a release with SHA-256 checksums, as gamegene does. The release
+published as a release with SHA-256 checksums, as gamegene does. The files are
+`reelgene-windows-x64.exe`, `reelgene-linux-x64` and `reelgene-linux-arm64`
+(Roger, 2026-12-30; before, `reelgene.exe` said nothing of the system), never
+with a version: a new file replaces the old one, and the browser's
+registration names the program by its path. The release
 waits for `ci.yml` on the tagged commit, for the Windows exe to answer the
 browser and for both Linux files to start on Debian 11; a new advisory
 (`cargo deny`) stops it too. Actions are pinned by commit, Zig and
