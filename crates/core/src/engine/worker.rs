@@ -16,7 +16,7 @@ use crate::mux;
 use crate::net;
 use crate::paths::{self, NameVars};
 use crate::resolver::{Ctx, MediaFile, MediaKind, Pick, Resolver, Whole};
-use crate::store::{EpisodeId, EpisodeRecord, JobRecord, Track};
+use crate::store::{EpisodeRecord, JobRecord, Track};
 use futures::StreamExt;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -55,11 +55,11 @@ const FILE_EXTS: [&str; 10] = [
     "mp4", "m4v", "mov", "mkv", "webm", "ts", "flv", "m4a", "mp3", "aac",
 ];
 
-pub(super) fn part_dir(out_dir: &Path, ep: EpisodeId) -> PathBuf {
-    out_dir.join(PARTS_DIR).join(ep.0.to_string())
+fn part_dir(out_dir: &Path, ep: &EpisodeRecord) -> PathBuf {
+    out_dir.join(PARTS_DIR).join(&ep.parts)
 }
 
-pub(super) async fn remove_parts(out_dir: &Path, ep: EpisodeId) {
+pub(super) async fn remove_parts(out_dir: &Path, ep: &EpisodeRecord) {
     let _ = tokio::fs::remove_dir_all(part_dir(out_dir, ep)).await;
     // Only succeeds once empty, which is the guard while siblings download.
     let _ = tokio::fs::remove_dir(out_dir.join(PARTS_DIR)).await;
@@ -82,7 +82,7 @@ pub(super) async fn run(
         job,
         ep,
         cancel,
-        dir: part_dir(&job.out_dir, ep.id),
+        dir: part_dir(&job.out_dir, ep),
         plan: stored.plan,
         kind: stored.kind,
         validator: stored.validator,
@@ -735,7 +735,7 @@ impl Worker<'_> {
                                         self.ep.id.0,
                                         ff.version()
                                     );
-                                    remove_parts(&self.job.out_dir, self.ep.id).await;
+                                    remove_parts(&self.job.out_dir, self.ep).await;
                                     return Ok(output);
                                 }
                                 // Keep the source: it plays, the MP4 may not.
@@ -769,7 +769,7 @@ impl Worker<'_> {
             mux::mark_of_the_web(&path, &self.job.source);
             self.notice(Notice::AudioSeparate { path, reason });
         }
-        remove_parts(&self.job.out_dir, self.ep.id).await;
+        remove_parts(&self.job.out_dir, self.ep).await;
         Ok(output)
     }
 
@@ -792,7 +792,7 @@ impl Worker<'_> {
             None => file_ext(&from.url),
         };
         let output = self.finish(&part, &ext).await?;
-        remove_parts(&self.job.out_dir, self.ep.id).await;
+        remove_parts(&self.job.out_dir, self.ep).await;
         Ok(output)
     }
 

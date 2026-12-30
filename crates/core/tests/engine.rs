@@ -755,6 +755,42 @@ async fn closing_the_program_mid_download_resumes_on_the_next_start() {
     engine.shutdown().await;
 }
 
+/// Two reelgenes with a data folder each (a portable copy beside an
+/// installed one) count their episodes from 1 both.
+#[tokio::test]
+async fn two_queues_saving_to_one_folder_keep_their_parts_apart() {
+    let (cdn_a, cdn_b) = (FakeCdn::start().await, FakeCdn::start().await);
+    let (mut a, mut b) = (harness("queue-a").await, harness("queue-b").await);
+    let out = a.out();
+    let mut eps = Vec::new();
+    for (h, cdn, salt) in [(&mut a, &cdn_a, 0), (&mut b, &cdn_b, 1)] {
+        put_episode(cdn, SEGMENTS, salt);
+        cdn.fail("/seg004.ts", [Fault::Stall(Duration::from_secs(60))]);
+        let url = cdn.url("/index.m3u8");
+        let found = h.engine.discover(&url, None).await.unwrap();
+        h.engine
+            .add(found.into_job(url, out.clone()))
+            .await
+            .unwrap();
+        let ep = h.engine.snapshot().await.unwrap()[0].episodes[0].id;
+        h.segments_done(ep, 4).await;
+        reached(cdn, "/seg004.ts").await;
+        h.engine.send(Command::Pause(Target::All));
+        h.status("the pause", ep, |s| *s == Status::Paused).await;
+        eps.push(ep);
+    }
+    assert_eq!(eps[0], eps[1], "or this tests nothing");
+    for (h, cdn, salt) in [(&mut a, &cdn_a, 0), (&mut b, &cdn_b, 1)] {
+        h.engine.send(Command::Resume(Target::All));
+        let output = h.done(eps[0]).await;
+        assert_eq!(std::fs::read(output).unwrap(), expected(SEGMENTS, salt));
+        for i in 0..4 {
+            assert_eq!(seg_hits(cdn, i), 1, "segment {i} was not fetched twice");
+        }
+    }
+    assert!(!out.join(".reelgene").exists());
+}
+
 #[tokio::test]
 async fn a_single_file_resumes_byte_by_byte() {
     let cdn = FakeCdn::start().await;

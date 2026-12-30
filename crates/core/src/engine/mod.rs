@@ -1286,7 +1286,7 @@ impl Scheduler {
         };
         let job = slot.rec.job;
         if let Some(record) = self.jobs.get(&job) {
-            worker::remove_parts(&record.out_dir, id).await;
+            worker::remove_parts(&record.out_dir, &slot.rec).await;
         }
         let result = self.sh.store.remove_episode(id).await;
         self.saved(id, result);

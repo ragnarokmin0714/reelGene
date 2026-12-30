@@ -118,6 +118,10 @@ pub struct EpisodeRecord {
     pub audio_validator: Option<String>,
     pub output: Option<PathBuf>,
     pub error: Option<Failure>,
+    /// The folder its partial files are in, under the job's: its number and
+    /// a random part. The number alone, as it was before schema 7, is also
+    /// another episode's in a second queue saving to the same place.
+    pub parts: String,
 }
 
 /// Everything needed to queue a job.
@@ -216,6 +220,9 @@ const MIGRATIONS: &[&str] = &[
 "#,
     r#"
     ALTER TABLE episode ADD COLUMN audio_validator TEXT;
+"#,
+    r#"
+    ALTER TABLE episode ADD COLUMN parts TEXT;
 "#,
 ];
 
@@ -335,7 +342,8 @@ impl Store {
             let id = tx.last_insert_rowid();
             for ep in &job.episodes {
                 tx.execute(
-                    "INSERT INTO episode (job_id, idx, title, hint) VALUES (?1, ?2, ?3, ?4)",
+                    "INSERT INTO episode (job_id, idx, title, hint, parts)
+                     VALUES (?1, ?2, ?3, ?4, lower(hex(randomblob(4))))",
                     params![id, ep.index, ep.title, ep.hint.to_string()],
                 )?;
             }
@@ -654,12 +662,13 @@ fn load_episodes(conn: &Connection, job: i64) -> Result<Vec<EpisodeRecord>> {
     let rows = conn
         .prepare(
             "SELECT id, idx, title, hint, state, kind, plan, validator, output, error, error_kind,
-                    audio_validator
+                    audio_validator, parts
              FROM episode WHERE job_id = ?1 ORDER BY idx",
         )?
         .query_map(params![job], |r| {
+            let id: i64 = r.get(0)?;
             Ok(EpisodeRecord {
-                id: EpisodeId(r.get(0)?),
+                id: EpisodeId(id),
                 job: JobId(job),
                 index: r.get(1)?,
                 title: r.get(2)?,
@@ -677,6 +686,10 @@ fn load_episodes(conn: &Connection, job: i64) -> Result<Vec<EpisodeRecord>> {
                     None => None,
                 },
                 audio_validator: r.get(11)?,
+                parts: match r.get::<_, Option<String>>(12)? {
+                    Some(random) => format!("{id}-{random}"),
+                    None => id.to_string(),
+                },
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -738,6 +751,9 @@ mod tests {
         );
         assert_eq!(notes[1].1.height, Some(1080));
         assert_eq!(notes[1].1.size, Some(63_000_000));
+        assert_eq!(jobs[0].1[0].parts, "1", "what it has on disk stays its own");
+        let (new, random) = jobs[1].1[0].parts.split_once('-').unwrap();
+        assert_eq!((new, random.len()), ("2", 8));
         std::fs::remove_dir_all(&dir).ok();
     }
 

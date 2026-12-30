@@ -675,8 +675,11 @@ Choosing a free name and moving the file there happen under one lock
 (`Shared::naming`): two videos of one name ending together both took the
 same free name, and one was lost. A file that cannot be deleted keeps its
 row (`Notice::NotDeleted`): it was forgotten while still on the disk.
-Partial files live in `<download folder>/.reelgene/<episode id>/` so the
-final rename never crosses filesystems. Single files keep only media
+Partial files live in `<download folder>/.reelgene/<episode id>-<random>/` so
+the final rename never crosses filesystems. The random part (`episode.parts`,
+schema 7; without one, from before, the id alone) keeps two queues apart that
+save to one folder, a portable copy beside an installed one: both count from
+1, and wrote into each other's files (seen 2026-12-30). Single files keep only media
 extensions. A single video (`NewJob::is_single`: one episode in all, whose
 title only repeats the job's) is named by `single_template`, `{title}` by
 default, so it gets no folder of its own (Roger, 2026-11-21); an episode a
