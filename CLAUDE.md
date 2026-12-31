@@ -324,7 +324,14 @@ and `measure` and `offer` messages keep the
 newest links that fit 60 KiB (`fitting`), under the 64 KiB caps. Measuring
 is asked by opening the popup, not by a click, so `browser::may_measure`
 skips a local-network link whose Referer is public (`net::may_follow`);
-Download, which the user clicked, is not limited so. Never a localhost port. Only the request's `Referer`
+Download, which the user clicked, is not limited so. The popup's **Let
+reelgene read this page** (`readPage`, `pageToRead`; Roger, 2026-12-31)
+sends the tab's address through the same `add`, with no title and no
+headers, so it is read exactly as a pasted one: a site whose master playlist
+refuses reelgene has its picture and sound listed as two videos that nothing
+in them ties together, and one that plays `.m4s` pieces lists nothing, while
+yt-dlp, asked by the page, knows both. Not guessed from equal lengths: two
+episodes can run as long. Never a localhost port. Only the request's `Referer`
 and `Origin` travel with it (read with `extraHeaders`), never cookies or
 `Authorization`: those would be session credentials stored in the queue,
 and replaying a site's sign-in is not reelgene's business. The extension's
@@ -406,7 +413,8 @@ which also opens one where none is open), reads the link
 (`Desktop::read_link(.., true)`) and, for one video, opens the pasted
 playlist's window on it (`paste::ToName`, `PasteForm::for_link`): title and
 episode from the page title through `resolver::page_episode` (the same
-splitter page discovery uses), else the last video's title when the page
+splitter page discovery uses; a page sent with no title was split there
+already, and its one episode has the number), else the last video's title when the page
 title contains it, else the page title whole; the episode counted as for a
 paste; a quality choice (all of `Engine::qualities`, `engine::choose`'s
 first), no Referer field and no Check (the browser was playing it). The

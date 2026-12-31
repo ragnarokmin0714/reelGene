@@ -239,6 +239,22 @@ export function awaitedToken(url) {
   }
 }
 
+/// The address of the page a tab shows, for reelgene to read as one pasted
+/// into it, or `null` where there is none to hand over: the browser's own
+/// pages, an address longer than reelgene takes. The token of a page
+/// reelgene opened is no part of the site's address.
+export function pageToRead(tabUrl) {
+  let u;
+  try {
+    u = new URL(tabUrl);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  if (awaitedToken(u.href)) u.hash = u.hash.slice(1).replace(MARK, "");
+  return u.href.length > MAX_URL ? null : u.href;
+}
+
 // How long a tab is offered from after reelgene opened it; reelgene stops
 // waiting then too.
 export const AWAIT_MS = 30 * 60 * 1000;
@@ -298,6 +314,13 @@ export function sent(reply) {
     return ["added", reply.starting || reply.running ? "startingNote" : "waitingNote"];
   }
   return reply.running ? ["added", "openedNote"] : ["queued", "queuedNote"];
+}
+
+/// As `sent`, for a page's address: an open reelgene has the page to read
+/// before it has anything to show, and may find no video there.
+export function sentPage(reply) {
+  const [label, note] = sent(reply);
+  return [label, note === "openedNote" ? "readingNote" : note];
 }
 
 // Pictures one post may bring (`handoff::MAX_PICTURES`).

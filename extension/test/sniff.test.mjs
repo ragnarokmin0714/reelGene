@@ -22,8 +22,10 @@ import {
   offerMessage,
   originHeaders,
   pageOf,
+  pageToRead,
   remember,
   sent,
+  sentPage,
   sizeOf,
   withoutFrame,
 } from "../sniff.js";
@@ -169,6 +171,27 @@ test("only a tab reelgene opened carries its token", () => {
   assert.equal(awaitedToken("not a url"), null);
 });
 
+test("the page itself is handed over as the site addresses it", () => {
+  const token = "0123456789abcdef0123456789abcdef";
+  for (const [tab, page] of [
+    ["https://video.example/watch/42?v=1&t=2", "https://video.example/watch/42?v=1&t=2"],
+    // Some sites tell their videos apart there.
+    ["https://video.example/#/watch/42", "https://video.example/#/watch/42"],
+    [`https://video.example/watch#reelgene-${token}`, "https://video.example/watch"],
+    [`https://video.example/watch#t=30&reelgene-${token}`, "https://video.example/watch#t=30"],
+    ["chrome://extensions/", null],
+    ["file:///home/r/a.html", null],
+    ["about:blank", null],
+    ["", null],
+  ]) {
+    assert.equal(pageToRead(tab), page, tab);
+  }
+  // Cut short it would be another page.
+  const start = "https://video.example/";
+  assert.equal(pageToRead(start + "a".repeat(MAX_URL - start.length)).length, MAX_URL);
+  assert.equal(pageToRead(start + "a".repeat(MAX_URL - start.length + 1)), null);
+});
+
 test("an offer holds the newest links, with no more than where they came from", () => {
   const token = "0123456789abcdef0123456789abcdef";
   const links = Array.from({ length: MAX_OFFER_LINKS + 3 }, (_, i) => ({
@@ -222,6 +245,12 @@ test("what the popup says once reelgene took a link", () => {
   // Running but not listening yet: kept for its window, which is starting.
   assert.deepEqual(sent({ ok: true, running: true, waiting: 1, starting: false }), ["added", "startingNote"]);
   assert.deepEqual(sent({ ok: true, running: false, queued: 1 }), ["queued", "queuedNote"]);
+});
+
+test("a page takes reelgene a while to read, which the popup says", () => {
+  assert.deepEqual(sentPage({ ok: true, running: true, queued: 1 }), ["added", "readingNote"]);
+  assert.deepEqual(sentPage({ ok: true, running: false, waiting: 1, starting: true }), ["added", "startingNote"]);
+  assert.deepEqual(sentPage({ ok: true, running: false, queued: 1 }), ["queued", "queuedNote"]);
 });
 
 test("a reelgene the browser cannot find or start is told apart", () => {

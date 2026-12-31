@@ -2893,6 +2893,56 @@ fn a_video_sent_while_closed_opens_its_naming_window_when_reelgene_starts() {
     assert_eq!(jobs[0].title, "My Show-7");
 }
 
+/// The extension's "read this page": the page's address alone, named and
+/// offered as the video reelgene finds there.
+#[test]
+fn a_page_the_extension_hands_over_is_read_and_named() {
+    use reelgene_app::handoff::{self, Valid};
+    let env = env("download-page");
+    let html = format!(
+        "<html><head><title>My Show - Episode 5</title></head>\
+         <body><video src=\"{}/multi/master.m3u8\"></video></body></html>",
+        env.base
+    );
+    let base = serve(HashMap::from([
+        ("/watch/42", html.into_bytes()),
+        (
+            "/watch/43",
+            b"<html><body>a player built by scripts</body></html>".to_vec(),
+        ),
+    ]));
+    let d = desktop(&env, english(), false);
+    let handoff = d.handoff();
+    let send = |path: &str| {
+        let line = serde_json::json!({
+            "v": 1, "cmd": "download", "links": [{ "url": format!("{base}{path}") }],
+        });
+        let asked = handoff::parse(line.to_string().as_bytes()).unwrap();
+        assert!(matches!(asked, Valid::Download(_)), "{asked:?}");
+        assert!(handoff(asked).ok);
+    };
+    send("/watch/42");
+    assert!(d.wait_for_tray(), "with no window open, one opens");
+    let mut h = open(Arc::clone(&d));
+    until(&mut h, "the naming window", |h| {
+        h.query_by_label(EN.download_title).is_some()
+    });
+    assert_eq!(field_value(&h, EN.paste_name), "My Show");
+    assert_eq!(field_value(&h, EN.paste_episode_help), "5");
+    let _ = h.get_by_label(EN.download_quality_help);
+    assert!(env.rt.block_on(env.engine.snapshot()).unwrap().is_empty());
+    h.get_by_label(EN.paste_add).click();
+    settle(&mut h);
+    assert_eq!(queued(&env, 1)[0].title, "My Show-5");
+
+    // Nothing there: listed as a pasted page is, never just gone.
+    send("/watch/43");
+    until(&mut h, "the page to be found wanting", |h| {
+        h.query_by_label(EN.needs_extension).is_some()
+    });
+    assert_eq!(queued(&env, 1).len(), 1, "nothing else queued");
+}
+
 #[test]
 fn a_page_title_without_an_episode_goes_on_with_the_last_video() {
     use super::paste::{Last, PasteForm, ToName};

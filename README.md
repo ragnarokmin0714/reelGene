@@ -258,6 +258,15 @@ video. If reelgene is closed, the extension starts it, and the same
 **Download** window opens; should it not start, the window opens the next
 time you open reelgene. Nothing is queued before you add it there.
 
+**Let reelgene read this page**, under the list, hands over the page's
+address instead, the same as pasting it into reelgene. Use it when a site
+serves picture and sound in playlists of their own (they are listed as two
+videos, and each is only the one or the other), or plays a video in pieces
+that are not listed at all. reelgene then finds the video and its qualities
+itself and joins picture and sound. Many such sites need yt-dlp, and joining
+needs ffmpeg (both in Settings → Tools). Only the address goes along: for a
+video that needs signing in, import its cookies.
+
 Setting it up, once:
 
 1. In reelgene, **Settings → Browser → Set up** (or `reelgene browser

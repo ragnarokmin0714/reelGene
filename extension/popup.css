@@ -100,6 +100,13 @@ button.done { background: transparent; color: var(--ok); padding: 5px 4px; }
 .aside ul { padding: 0; }
 .aside li { opacity: .7; }
 .aside li:hover { opacity: 1; }
+.page { padding: 10px 14px 12px; border-top: 1px solid var(--line); }
+#read-page { width: 100%; padding: 7px 12px; }
+.page-help { margin: 6px 0 0; font-size: 11px; color: var(--muted); }
+.page .note { margin: 6px 0 0; }
+/* Sent, the note says what comes next; with pictures out, they need the room. */
+.page:has(.done) .page-help,
+.page:has(~ .pictures #picture-panel:not([hidden])) .page-help { display: none; }
 .pictures { padding: 10px 14px 0; border-top: 1px solid var(--line); }
 /* In reach however many pictures there are. */
 .foot { position: sticky; bottom: 0; z-index: 2; padding: 10px 0 14px; background: var(--bg); }
@@ -137,6 +144,6 @@ button.plain { background: transparent; color: var(--accent); border: 1px solid 
 .actions { display: flex; justify-content: space-between; gap: 8px; }
 .actions[hidden] { display: none; }
 .pictures .note { margin: 8px 0 0; }
-/* With no video listed, the pictures come straight under the header. */
+/* With no video listed, the page's button comes straight under the header. */
 #list:empty { display: none; }
-#list:empty ~ #empty[hidden] ~ .pictures { border-top: 0; }
+#list:empty ~ #empty[hidden] ~ .page { border-top: 0; }

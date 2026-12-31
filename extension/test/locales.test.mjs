@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { sent, sentPage, sentPost } from "../sniff.js";
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
 const messages = (lang) => JSON.parse(read(`_locales/${lang}/messages.json`));
@@ -26,5 +27,8 @@ test("every message the popup asks for exists", () => {
     ...[...read("manifest.json").matchAll(/__MSG_(\w+)__/g)].map((m) => m[1]),
   ];
   assert.ok(asked.length > 25, `${asked.length} found`);
+  for (const reply of [{ running: true }, { running: false }, { waiting: 1 }, { waiting: 1, starting: true }]) {
+    asked.push(...sent(reply), ...sentPage(reply), ...sentPost(reply));
+  }
   for (const key of asked) assert.ok(known[key], key);
 });

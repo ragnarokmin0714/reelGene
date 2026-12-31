@@ -2,7 +2,9 @@
 // hands it to reelgene through Native Messaging. reelgene measures the
 // playlists of the page the tab shows, so its video comes first and adverts,
 // previews and other versions of it are set apart (`arrange`); links found
-// on pages the tab showed before are set apart too (`byPage`).
+// on pages the tab showed before are set apart too (`byPage`). The page's own
+// address can be handed over instead (`readPage`), for what its requests do
+// not tell.
 
 import { pictures } from "./pictures.js";
 import {
@@ -15,7 +17,9 @@ import {
   folderOf,
   HOST,
   hostTrouble,
+  pageToRead,
   sent,
+  sentPage,
 } from "./sniff.js";
 
 // Firefox's `browser` returns promises everywhere; Chrome's `chrome` does in
@@ -90,6 +94,42 @@ async function showLastPlace() {
 /// Playlists reelgene is asked to measure: the newest ones.
 const MAX_MEASURE = 20;
 
+/// Hand `link` to reelgene when `button` is pressed, and say in `note` how
+/// that went (`said`: the words for reelgene's answer).
+function sends(button, note, link, said) {
+  const label = button.textContent;
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    button.textContent = t("sending");
+    const reply = await ask({ cmd: "add", links: [link] });
+    if (reply.ok) {
+      const [word, more] = said(reply);
+      button.className = "done";
+      button.textContent = t(word);
+      note.className = "note";
+      note.textContent = t(more);
+    } else {
+      button.disabled = false;
+      button.textContent = label;
+      note.className = "note bad";
+      note.textContent = reply.error;
+    }
+    note.hidden = false;
+  });
+}
+
+/// The page itself, read by reelgene as an address pasted into it is. A site
+/// that serves picture and sound in playlists of their own lists them here
+/// as two videos, and one that plays pieces lists nothing; the page tells
+/// what belongs together. The tab's title stays here: reelgene reads the
+/// video's own.
+function readPage(tabUrl) {
+  const url = pageToRead(tabUrl);
+  if (!url) return;
+  sends($("read-page"), $("page-note"), { url }, sentPage);
+  $("page").hidden = false;
+}
+
 function row(link, judged) {
   const li = document.createElement("li");
   const kind = document.createElement("span");
@@ -118,27 +158,8 @@ function row(link, judged) {
   const note = document.createElement("div");
   note.className = "note";
   note.hidden = true;
-  button.addEventListener("click", async () => {
-    button.disabled = true;
-    button.textContent = t("sending");
-    const reply = await ask({
-      cmd: "add",
-      links: [{ url: link.url, title: link.title, referer: link.referer, origin: link.origin }],
-    });
-    if (reply.ok) {
-      button.className = "done";
-      const [label, said] = sent(reply);
-      button.textContent = t(label);
-      note.textContent = t(said);
-      note.hidden = false;
-    } else {
-      button.disabled = false;
-      button.textContent = t("download");
-      note.className = "note bad";
-      note.textContent = reply.error;
-      note.hidden = false;
-    }
-  });
+  const { url, title, referer, origin } = link;
+  sends(button, note, { url, title, referer, origin }, sent);
   li.append(kind, what, button, note);
   return li;
 }
@@ -172,6 +193,7 @@ async function main() {
   show(links);
   showEarlier(earlier);
   $("empty").hidden = links.length > 0;
+  readPage(tab?.url || "");
   pictures({ api, t, ask, tab }).catch(console.error);
   const hello = await ask({ cmd: "hello" });
   showStatus(hello);

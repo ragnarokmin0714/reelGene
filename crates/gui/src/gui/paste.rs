@@ -170,7 +170,8 @@ impl PasteForm {
     }
 
     /// The window for a video the extension sent. A page title that names
-    /// its episode (`劇名 第5集`) gives the title and the episode; one that
+    /// its episode (`劇名 第5集`) gives the title and the episode, and so does
+    /// a page reelgene read itself, which comes split already; one that
     /// goes on with the last video's title keeps that title and counts on;
     /// any other is the title as it stands, to be shortened by hand.
     pub(crate) fn for_link(
@@ -180,15 +181,19 @@ impl PasteForm {
         settings: &Settings,
     ) -> Self {
         let mut form = Self::new(t, None, last);
-        let page = link
+        let found = &link.found.found;
+        let given = link
             .page_title
             .as_deref()
             .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .unwrap_or(&link.found.found.title)
-            .to_owned();
+            .filter(|p| !p.is_empty());
+        let page = given.unwrap_or(&found.title).to_owned();
+        let named = match (given, found.episodes.as_slice()) {
+            (None, [ep]) if !found.is_single() => Some((page.clone(), ep.index)),
+            _ => page_episode(&page),
+        };
         form.auto_title.clone_from(&page);
-        form.title = match (page_episode(&page), last) {
+        form.title = match (named, last) {
             (Some((series, n)), _) => {
                 form.episode = n.to_string();
                 form.episode_auto = false;
