@@ -817,7 +817,7 @@ impl Desktop {
                 // Looked up either way, to tell which quality it gets and
                 // how big; a failed look is no reason to stop.
                 let mut qualities = self.engine.qualities(&url, &d).await.unwrap_or_default();
-                let choose = settings.ask_quality && qualities.len() > 1;
+                let choose = (name_first || settings.ask_quality) && qualities.len() > 1;
                 if !choose {
                     // Only the one the settings get: told, not asked.
                     let chosen = reelgene_core::engine::choose(&qualities, settings.quality());

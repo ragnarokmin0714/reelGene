@@ -159,19 +159,10 @@ impl Pick {
             .iter()
             .filter_map(|(q, on)| on.then_some(q))
             .collect();
-        // Several of one episode: the quality in the name keeps them apart.
         let several = chosen.len() > 1;
         chosen
             .into_iter()
-            .map(|q| {
-                let mut job = job.clone();
-                job.quality = q.quality;
-                job.note = q.note();
-                if several {
-                    job.template = format!("{} [{}p]", job.template, q.height);
-                }
-                job
-            })
+            .map(|q| q.job(job.clone(), several))
             .collect()
     }
 

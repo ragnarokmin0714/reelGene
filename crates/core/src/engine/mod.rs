@@ -136,6 +136,17 @@ fn apart_options(apart: &crate::resolver::Apart) -> Vec<QualityOption> {
 }
 
 impl QualityOption {
+    /// `job` in this quality. With `several` of one video, the quality in the
+    /// files' names keeps them apart.
+    pub fn job(&self, mut job: NewJob, several: bool) -> NewJob {
+        job.quality = self.quality;
+        job.note = self.note();
+        if several {
+            job.template = format!("{} [{}p]", job.template, self.height);
+        }
+        job
+    }
+
     /// `None` without a height, which is what a quality is told by.
     fn of(grade: &crate::resolver::Grade) -> Option<Self> {
         let height = grade.height?;

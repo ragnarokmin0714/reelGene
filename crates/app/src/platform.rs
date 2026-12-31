@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// A program on PATH, searching absolute entries only: never the current
@@ -225,6 +226,12 @@ pub fn reveal(path: &Path) {
     }
 }
 
+/// The console this program writes to is the one of the shell it was
+/// started from (`attach_console`), which reads the keyboard too.
+static BORROWED: AtomicBool = AtomicBool::new(false);
+/// This program opened a console of its own (`own_console`).
+static OWN: AtomicBool = AtomicBool::new(false);
+
 /// A Windows GUI program has no console. Started from one with arguments
 /// (the CLI), attach to it so output shows up; harmless otherwise.
 pub fn attach_console() {
@@ -234,10 +241,85 @@ pub fn attach_console() {
         // SAFETY: no pointers; fails harmlessly when there is no parent console
         // or the process already has one.
         #[allow(unsafe_code)]
-        unsafe {
-            AttachConsole(ATTACH_PARENT_PROCESS);
+        let attached = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0;
+        BORROWED.store(attached, Ordering::Relaxed);
+    }
+}
+
+/// A console window of this program's own, before the user is asked
+/// anything, when it only borrowed its shell's. A shell on Windows does not
+/// wait for a GUI program: it shows its prompt again and takes what is typed
+/// for a command. Everything printed from here on goes to the new window.
+/// Does nothing where the terminal is this program's to read: on Linux, in a
+/// build without the window.
+pub fn own_console(title: &str) {
+    if !BORROWED.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    #[cfg(windows)]
+    match open_console(title) {
+        Ok(()) => OWN.store(true, Ordering::Relaxed),
+        Err(e) => {
+            log::warn!("cannot open a console window: {e}");
+            attach_console();
         }
     }
+    #[cfg(not(windows))]
+    let _ = title;
+}
+
+pub fn has_own_console() -> bool {
+    OWN.load(Ordering::Relaxed)
+}
+
+/// Trade the console this process has, if any, for a new one, and point the
+/// standard streams at it: `AllocConsole` leaves handles that were set alone.
+#[cfg(windows)]
+fn open_console(title: &str) -> std::io::Result<()> {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{
+        AllocConsole, FreeConsole, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        SetConsoleTitleW, SetStdHandle,
+    };
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+    // SAFETY: neither takes a pointer; failing to free means there was none.
+    #[allow(unsafe_code)]
+    let opened = unsafe {
+        FreeConsole();
+        AllocConsole()
+    };
+    if opened == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    for (stream, name) in [
+        (STD_INPUT_HANDLE, "CONIN$"),
+        (STD_OUTPUT_HANDLE, "CONOUT$"),
+        (STD_ERROR_HANDLE, "CONOUT$"),
+    ] {
+        let console = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(name)?;
+        // SAFETY: the handle is open, and never closed: it is the stream's now.
+        #[allow(unsafe_code)]
+        if unsafe { SetStdHandle(stream, console.into_raw_handle()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    // SAFETY: a NUL-terminated string that outlives the call.
+    #[allow(unsafe_code)]
+    unsafe {
+        SetConsoleTitleW(title.as_ptr());
+    }
+    Ok(())
+}
+
+/// Whether to speak Chinese: the language set (`en`, `zh-TW`), else the
+/// system's.
+pub fn speaks_chinese(set: Option<&str>) -> bool {
+    set.map(str::to_owned)
+        .or_else(system_language)
+        .is_some_and(|code| code.to_ascii_lowercase().starts_with("zh"))
 }
 
 /// `zh-TW`, `en-US`, … from the OS, if it says.
@@ -320,6 +402,94 @@ fn output_within(mut cmd: Command, limit: Duration) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window a question is asked in: what is typed there is read, and
+    /// what is printed goes there. Run again as a program with no console,
+    /// as a released reelgene is.
+    #[cfg(windows)]
+    #[test]
+    fn a_console_of_its_own_is_read_and_written() {
+        use std::io::{BufRead, IsTerminal, Write};
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD,
+            KEY_EVENT_RECORD_0, STD_INPUT_HANDLE, WriteConsoleInputW,
+        };
+        const REPORT: &str = "REELGENE_TEST_OWN_CONSOLE";
+        const DETACHED_PROCESS: u32 = 0x8;
+        if let Some(report) = std::env::var_os(REPORT) {
+            let say = |text: String| std::fs::write(&report, text).unwrap();
+            if let Err(e) = open_console("reelgene") {
+                return say(format!("not opened: {e}"));
+            }
+            let keys: Vec<INPUT_RECORD> = "1,3\r"
+                .encode_utf16()
+                .flat_map(|c| [(c, 1), (c, 0)])
+                .map(|(c, down)| INPUT_RECORD {
+                    EventType: KEY_EVENT as u16,
+                    Event: INPUT_RECORD_0 {
+                        KeyEvent: KEY_EVENT_RECORD {
+                            bKeyDown: down,
+                            wRepeatCount: 1,
+                            wVirtualKeyCode: if c == 13 { 13 } else { 0 },
+                            wVirtualScanCode: 0,
+                            uChar: KEY_EVENT_RECORD_0 { UnicodeChar: c },
+                            dwControlKeyState: 0,
+                        },
+                    },
+                })
+                .collect();
+            let mut written = 0;
+            // SAFETY: the records outlive the call, which is told how many.
+            #[allow(unsafe_code)]
+            unsafe {
+                WriteConsoleInputW(
+                    GetStdHandle(STD_INPUT_HANDLE),
+                    keys.as_ptr(),
+                    keys.len() as u32,
+                    &mut written,
+                );
+            }
+            let mut line = String::new();
+            let read = std::io::stdin().lock().read_line(&mut line);
+            let printed = std::io::stdout().write_all("選單\n".as_bytes());
+            let ends = (
+                std::io::stdin().is_terminal(),
+                std::io::stdout().is_terminal(),
+            );
+            return say(format!(
+                "{line:?} {} {} {ends:?}",
+                read.is_ok(),
+                printed.is_ok()
+            ));
+        }
+        let report = std::env::temp_dir().join(format!("reelgene-console-{}", std::process::id()));
+        let _ = std::fs::remove_file(&report);
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "platform::tests::a_console_of_its_own_is_read_and_written",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(REPORT, &report)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(DETACHED_PROCESS)
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(30) {
+                let _ = child.kill();
+                panic!("it still waits for an answer");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let said = std::fs::read_to_string(&report).unwrap_or_default();
+        let _ = std::fs::remove_file(&report);
+        assert_eq!(said, r#""1,3\r\n" true true (true, true)"#);
+    }
 
     /// The program runs, and on its own: this process does not wait for it.
     #[test]

@@ -529,6 +529,164 @@ fn adding_says_which_quality_it_gets_and_how_big() {
     );
 }
 
+/// Three qualities, the settings' own (the best) first.
+fn three_qualities() -> String {
+    let piece = |name: &str| {
+        format!("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\n{name}.ts\n#EXT-X-ENDLIST\n")
+    };
+    let base = serve(HashMap::from([
+        (
+            "/multi/master.m3u8",
+            b"#EXTM3U\n\
+              #EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080\nv1080.m3u8\n\
+              #EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720\nv720.m3u8\n\
+              #EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nv360.m3u8\n"
+                .to_vec(),
+        ),
+        ("/multi/v1080.m3u8", piece("a").into_bytes()),
+        ("/multi/v720.m3u8", piece("b").into_bytes()),
+        ("/multi/v360.m3u8", piece("c").into_bytes()),
+        ("/multi/a.ts", b"1080".to_vec()),
+        ("/multi/b.ts", b"720".to_vec()),
+        ("/multi/c.ts", b"360".to_vec()),
+    ]));
+    format!("{base}/multi/master.m3u8")
+}
+
+/// Runs it with `typed` on its input, as someone answering does.
+fn answering(home: &Home, args: &[&str], typed: &str) -> Output {
+    let mut child = home
+        .command(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Dropped with the block: the end of what is typed.
+    let _ = child.stdin.take().unwrap().write_all(typed.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn a_link_alone_is_downloaded() {
+    let url = three_qualities();
+    let home = Home::new("bare");
+    // Nobody at a terminal to answer: as the settings say, and no waiting.
+    let out = home.run(&[&url]);
+    assert!(out.status.success(), "{}", text(&out));
+    let downloads = home.path().join("downloads");
+    assert_eq!(std::fs::read(downloads.join("multi.ts")).unwrap(), b"1080");
+    // With `get`'s options, before the link or after.
+    for args in [
+        ["--quality", "720", &url, "--title", "After"],
+        [&url, "--quality", "720", "--title", "Before"],
+    ] {
+        let out = home.run(&args);
+        assert!(out.status.success(), "{}", text(&out));
+        let name = format!("{}.ts", args[4]);
+        assert_eq!(std::fs::read(downloads.join(name)).unwrap(), b"720");
+    }
+    // A mistyped command is not a link's option.
+    let out = home.run(&["gte", &url]);
+    assert!(
+        text(&out).contains("unrecognized subcommand"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn asked_which_qualities_two_can_be_taken() {
+    let url = three_qualities();
+    let home = Home::new("ask");
+    std::fs::write(
+        home.path().join("settings.json"),
+        r#"{"version":2,"language":"zh-TW"}"#,
+    )
+    .unwrap();
+    let out = answering(&home, &["get", "--ask", &url], "7\n3,1\n");
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("有 3 種畫質：\n  1) 1080p 約 4.0 MB（預設）\n  2) 720p "),
+        "{said}"
+    );
+    assert!(said.contains("清單裡沒有「7」。"), "{said}");
+    assert!(said.contains("finished: 2 done, 0 failed"), "{said}");
+    let downloads = home.path().join("downloads");
+    let read = |name: &str| std::fs::read(downloads.join(name)).unwrap();
+    assert_eq!(read("multi [1080p].ts"), b"1080");
+    assert_eq!(read("multi [360p].ts"), b"360");
+    // `--quality` says it already.
+    let out = answering(&home, &["get", "--ask", &url, "--quality", "720"], "");
+    assert!(!out.status.success(), "{}", text(&out));
+}
+
+#[test]
+fn a_link_skipped_starts_nothing() {
+    let url = three_qualities();
+    let home = Home::new("ask-skip");
+    assert!(
+        home.run(&["add", &url, "--title", "Waiting"])
+            .status
+            .success()
+    );
+    // `q`, and a terminal closed at the question.
+    for typed in ["q\n", ""] {
+        let out = answering(&home, &["get", "--ask", &url], typed);
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(!text(&out).contains("finished"), "{}", text(&out));
+    }
+    let out = home.run(&["list"]);
+    assert!(
+        text(&out).contains("[1] Waiting  0/1 done"),
+        "{}",
+        text(&out)
+    );
+    assert!(!text(&out).contains("[2]"), "{}", text(&out));
+}
+
+#[test]
+fn an_open_window_is_left_to_ask() {
+    use reelgene_app::handoff::{self, Handler, NOT_A_REQUEST, Reply, Valid};
+    use std::sync::{Arc, Mutex};
+    let home = Home::new("ask-window");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _instance = reelgene_app::instance::Instance::acquire(home.path()).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    let handler: Handler = Arc::new(move |request| {
+        let mut log = log.lock().unwrap();
+        // The second time, one too old to know the request.
+        let old = !log.is_empty() && matches!(request, Valid::Download(_));
+        log.push(request);
+        if old {
+            Reply::refused(NOT_A_REQUEST)
+        } else {
+            Reply::ok()
+        }
+    });
+    handoff::serve(
+        rt.handle(),
+        &handoff::endpoint(home.path()).unwrap(),
+        handler,
+    )
+    .unwrap();
+    let link = || {
+        vec![
+            url::Url::parse("https://cdn.example/a.m3u8")
+                .unwrap()
+                .into(),
+        ]
+    };
+    let out = home.run(&["get", "--ask", "https://cdn.example/a.m3u8"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(*seen.lock().unwrap(), [Valid::Download(link())]);
+    let out = home.run(&["get", "--ask", "https://cdn.example/a.m3u8"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(seen.lock().unwrap()[2], Valid::Add(link()));
+}
+
 /// Talks to the program as a browser does: a 32-bit length, then JSON.
 fn as_browser(
     home: &Home,

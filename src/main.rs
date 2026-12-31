@@ -11,11 +11,12 @@
     windows_subsystem = "windows"
 )]
 
+mod ask;
 mod cli;
+mod help;
 mod native;
 mod term;
 
-use clap::Parser;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -38,9 +39,12 @@ fn main() -> ExitCode {
     if let Some(caller) = caller {
         return native::run(&rt, &caller);
     }
-    let args = cli::Cli::parse();
-    match args.cmd {
-        Some(cmd) => rt.block_on(cli::run(cmd)),
+    match cli::Cli::read(std::env::args_os().collect()).cmd {
+        Some(cmd) => {
+            let code = rt.block_on(cli::run(cmd));
+            ask::leave();
+            code
+        }
         None => window(rt),
     }
 }

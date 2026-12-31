@@ -357,8 +357,8 @@ pub static EN: Text = Text {
     paste_playlist: "Paste playlist text…",
     paste_title: "Playlist text",
     download_title: "Download",
-    download_about: "A video the browser extension sent. Name it, then press Add to the queue: nothing is downloaded before.",
-    download_from: |host| format!("From the browser: a video on {host}"),
+    download_about: "Name the video, then press Add to the queue: nothing is downloaded before.",
+    download_from: |host| format!("A video on {host}"),
     download_quality: "Quality",
     download_quality_help: "Which of its qualities to save; the one the settings ask for comes chosen",
     paste_about: "A playlist copied from the browser's developer tools; it starts with #EXTM3U. Its links are signed and expire: paste and add it while the video is playing.",
@@ -782,8 +782,8 @@ pub static ZH_TW: Text = Text {
     paste_playlist: "貼上播放清單內容…",
     paste_title: "播放清單內容",
     download_title: "下載",
-    download_about: "瀏覽器外掛送來的影片。取好名字再按「加入佇列」；在那之前不會開始下載。",
-    download_from: |host| format!("來自瀏覽器：{host} 上的影片"),
+    download_about: "取好名字再按「加入佇列」；在那之前不會開始下載。",
+    download_from: |host| format!("{host} 上的影片"),
     download_quality: "畫質",
     download_quality_help: "要存哪一種畫質；預先選好的是設定裡的畫質",
     paste_about: "從瀏覽器開發人員工具複製的播放清單，開頭是 #EXTM3U。裡面的網址有簽章、會過期：請在影片播放中貼上並加入。",
@@ -1175,12 +1175,9 @@ pub static ALL: [&Text; 2] = [&EN, &ZH_TW];
 
 /// The configured language, else the system's, else English.
 pub fn pick(setting: Option<&str>) -> &'static Text {
-    let wanted = setting
-        .map(str::to_owned)
-        .or_else(reelgene_app::platform::system_language);
-    match wanted {
-        Some(code) if code.to_ascii_lowercase().starts_with("zh") => &ZH_TW,
-        _ => &EN,
+    match reelgene_app::platform::speaks_chinese(setting) {
+        true => &ZH_TW,
+        false => &EN,
     }
 }
 

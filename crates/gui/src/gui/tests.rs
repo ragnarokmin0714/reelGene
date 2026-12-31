@@ -38,7 +38,8 @@ impl Resolver for Series {
     }
 
     fn matches(&self, url: &Url) -> bool {
-        url.host_str() == Some("series.test")
+        // On this machine too: a public page may not lead to a local video.
+        url.host_str() == Some("series.test") || url.path() == "/series"
     }
 
     async fn discover(&self, _url: &Url, _cx: Ctx<'_>) -> reelgene_core::Result<Discovered> {
@@ -150,6 +151,11 @@ impl Drop for Env {
 }
 
 fn env(tag: &str) -> Env {
+    env_of(tag, "/show/ep01/index.m3u8")
+}
+
+/// The series' episodes all play the playlist at `path`.
+fn env_of(tag: &str, path: &str) -> Env {
     let base = serve(playlist_routes());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -160,7 +166,7 @@ fn env(tag: &str) -> Env {
     std::fs::create_dir_all(&dir).unwrap();
     let mut registry = Registry::new();
     registry.add(Box::new(Series {
-        playlist: Url::parse(&format!("{base}/show/ep01/index.m3u8")).unwrap(),
+        playlist: Url::parse(&format!("{base}{path}")).unwrap(),
     }));
     let engine = rt
         .block_on(Engine::start(EngineConfig {
@@ -2941,6 +2947,30 @@ fn a_page_the_extension_hands_over_is_read_and_named() {
         h.query_by_label(EN.needs_extension).is_some()
     });
     assert_eq!(queued(&env, 1).len(), 1, "nothing else queued");
+}
+
+/// As the naming window does for one video, the picker offers every quality
+/// of a series handed over, whatever the settings say about asking.
+#[test]
+fn a_series_handed_over_to_choose_from_offers_its_qualities() {
+    use reelgene_app::handoff::Valid;
+    let env = env_of("download-series", "/multi/master.m3u8");
+    let d = desktop(&env, english(), false);
+    let series = Url::parse(&format!("{}/series", env.base)).unwrap();
+    assert!(d.handoff()(Valid::Download(vec![series.clone().into()])).ok);
+    let mut h = open(Arc::clone(&d));
+    until(&mut h, "the qualities beside the episodes", |h| {
+        h.query_by_label(EN.all_qualities).is_some()
+            && h.query_by_label_contains("Episode 5").is_some()
+    });
+    drop(h);
+    // One read as a pasted link is told its quality, not asked.
+    let mut h = window(&env, english());
+    type_link(&mut h, series.as_str());
+    until(&mut h, "the episodes", |h| {
+        h.query_by_label_contains("Episode 5").is_some()
+    });
+    assert!(h.query_by_label(EN.all_qualities).is_none());
 }
 
 #[test]

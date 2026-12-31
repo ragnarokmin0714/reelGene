@@ -297,6 +297,22 @@ A handler answers at once and reads the links in the background, so
 is finished from a queue snapshot, not only from `Event::Idle`, which may
 have gone by before the handed job's message arrived.
 
+**A link alone** (`reelgene URL`; Roger, 2026-12-31) is `get` with questions:
+`Cli::read` puts the word in and marks it (`GetArgs::bare`), and `ask.rs`
+lists the videos and the qualities where there is a choice. `get` itself
+never asks (`--ask` makes it), since nothing tells a batch file in a console
+from someone typing there. Numbers and Enter, not arrow keys: every terminal
+takes them, and a Chinese keyboard's `１，３` is read too. The released
+Windows program is a GUI one, which a shell does not wait for: both would
+read the keyboard, so `platform::own_console` trades the shell's console for
+a new window before the first question, and `ask::leave` keeps it until the
+end was read. Only a build that borrowed its console (`attach_console`) does
+that; the tests' own build is a console program, so the window is tried by a
+Windows-only test that types into it, and by Roger. With a window open the
+link goes as `Request::Download`, whose window then offers every quality,
+for a series too. `-h` is clap's page put in Chinese by `help.rs`; its test
+fails for a command or option without its Chinese.
+
 **The browser extension** (`extension/`, `app/browser.rs`, `src/native.rs`).
 An MV3 extension for Chromium browsers watches `webRequest` for playlists
 (`.m3u8` or an mpegurl type) and video files (by type or extension, 1 MiB
@@ -873,6 +889,7 @@ program is the root package; the three libraries it is built from are under
 ```
 src/                    package `reelgene`: the executable
   main.rs cli.rs term.rs  start-up, the command line
+  ask.rs help.rs        its questions; `-h`, in the window's language
   native.rs             started by a browser: the extension's native host
 extension/              the browser extension (MV3), built into the program
   sniff.js              what counts as a video link (node --test: test/)

@@ -166,6 +166,15 @@ impl Settings {
         )
     }
 
+    /// The language set in the file, read and nothing more: `load` sets a
+    /// broken one aside, and says so to whoever loads it to use it.
+    pub fn peek_language(path: &Path) -> Option<String> {
+        let bytes = std::fs::read(path).ok()?;
+        let json = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+        let file: serde_json::Value = serde_json::from_slice(json).ok()?;
+        Some(file.get("language")?.as_str()?.to_owned())
+    }
+
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;

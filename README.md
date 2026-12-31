@@ -140,7 +140,20 @@ off).
 ## The command line
 
 ```sh
-reelgene get https://example.com/show/index.m3u8          # download now
+reelgene "https://example.com/watch/42"                    # choose what to take, then download
+```
+
+A link alone is enough. When it holds several videos, or comes in several
+qualities, reelgene lists them with their numbers: type `1,3` or `1-5` to take
+those, Enter for all of the videos or the default quality, `q` to skip the
+link. Several qualities of one video get theirs in the file name. With
+`--quality` or `--episodes`, or with nobody at a terminal to answer, it asks
+nothing. While reelgene's window is open the link goes there, and the window
+asks.
+
+```sh
+reelgene -h                                                # every command, with examples
+reelgene get https://example.com/show/index.m3u8          # download now, never asking: for scripts
 reelgene get URL --episodes 1-5,8 --quality 720 -o ~/Videos
 reelgene add URL -H "Referer: https://example.com/"       # queue for later
 reelgene run [--limit 2M]                                  # work through the queue
@@ -164,15 +177,19 @@ data folder. While one runs (the window, or `reelgene get` / `run`),
 with `--title` and `-H` headers; other options such as `-o` cannot be passed
 that way, and other commands wait for it to close (`doctor` always works).
 
-Put links in quotes: most shells give a `&` in one a meaning of its own.
+`-h` after a command lists its options (`reelgene get -h`), in Chinese when
+reelgene's window is. Put links in quotes: most shells give a `&` in one a
+meaning of its own.
 The videos of a post are downloaded from the post's address; its pictures only
 through [the browser extension](#a-posts-pictures), or each by its own link.
 
 Headers given with `-H` are saved with the job, because a resume needs them
 too; do not pass anything you would not keep on disk.
 
-On Windows the release build is a GUI program; run from a terminal, it
-attaches to it for output, but the prompt may return before the output ends.
+On Windows the release build is a GUI program, which a terminal does not wait
+for: run from one, it prints there, but the prompt may return before the
+output ends. So that an answer reaches reelgene and not the shell, it opens a
+console window of its own when it has something to ask, and goes on there.
 
 ## ffmpeg (optional)
 

@@ -1,7 +1,9 @@
 //! The command line: the same engine as the window, drawn as text.
 
+use crate::ask::{self, Asker};
+use crate::help;
 use crate::term::Line;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use reelgene_app::app::{self, App, OpenError};
 use reelgene_app::format;
 use reelgene_app::handoff::{self, Given, Reply, Valid};
@@ -9,14 +11,15 @@ use reelgene_app::places::Places;
 use reelgene_app::settings::Settings;
 use reelgene_app::to_name::Kept;
 use reelgene_core::engine::{
-    Command, Engine, EpisodeId, Event, JobId, JobView, Notice, Status, Target,
+    Command, Engine, EpisodeId, Event, JobId, JobView, Notice, QualityOption, Status, Target,
 };
 use reelgene_core::http::Http;
 use reelgene_core::net;
-use reelgene_core::resolver::Items;
+use reelgene_core::resolver::{Discovered, Items};
 use reelgene_core::store::NewJob;
 use reelgene_core::tools::{self as yt, YtDlpTool};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -39,9 +42,46 @@ pub struct Cli {
     pub cmd: Option<Cmd>,
 }
 
+impl Cli {
+    /// The program's own arguments, the first its name. A link given with no
+    /// command is downloaded (`get`), asking first what to take.
+    pub fn read(mut args: Vec<OsString>) -> Self {
+        let bare = is_bare_link(&args);
+        if bare {
+            args.insert(1, "get".into());
+        }
+        let me = args
+            .first()
+            .and_then(|a| Path::new(a).file_name())
+            .map_or_else(|| "reelgene".into(), |n| n.to_string_lossy());
+        // PowerShell starts nothing from the current folder without it.
+        let me = format!("{}{me}", if cfg!(windows) { ".\\" } else { "" });
+        let cmd = help::speak(Self::command(), &me, ask::words().chinese);
+        let mut cli =
+            Self::from_arg_matches(&cmd.get_matches_from(args)).unwrap_or_else(|e| e.exit());
+        if let Some(Cmd::Get(get)) = &mut cli.cmd {
+            get.bare = bare;
+        }
+        cli
+    }
+}
+
+/// `reelgene URL`, with options before it or after. Any other first word is a
+/// command, or a mistyped one for clap to say so.
+fn is_bare_link(args: &[OsString]) -> bool {
+    let link = |a: &OsString| {
+        let start = a.to_string_lossy().trim_start().to_ascii_lowercase();
+        start.starts_with("http://") || start.starts_with("https://")
+    };
+    let first = args.get(1);
+    first.is_some_and(|a| link(a) || a.to_string_lossy().starts_with('-'))
+        && args.iter().skip(1).any(link)
+}
+
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
-    /// Download now: queue the links and work until the queue is done.
+    /// Download now: queue the links and work until the queue is done. Asks
+    /// nothing, so it suits scripts.
     Get(GetArgs),
     /// Queue links without downloading them yet.
     Add(AddArgs),
@@ -142,6 +182,22 @@ pub struct GetArgs {
     /// none (default: from settings).
     #[arg(short, long, value_name = "RATE")]
     pub limit: Option<String>,
+    /// Ask first which videos and qualities to take, as a link given alone
+    /// does.
+    #[arg(long, conflicts_with_all = ["episodes", "quality"])]
+    pub ask: bool,
+    /// Given alone, with no command (`Cli::read`).
+    #[arg(skip)]
+    bare: bool,
+}
+
+impl GetArgs {
+    /// Whether to ask what to take. A link given alone asks where someone
+    /// can answer, unless its options already say.
+    fn asks(&self) -> bool {
+        let said = self.add.episodes.is_some() || self.add.quality.is_some();
+        self.ask || (self.bare && !said && ask::answerable())
+    }
 }
 
 #[derive(Args, Debug)]
@@ -236,11 +292,16 @@ async fn dispatch(cmd: Cmd) -> Result<ExitCode, String> {
     let code = match cmd {
         Cmd::Get(get) => {
             limit(&engine, get.limit.as_deref())?;
-            add(&app, &engine, &get.add, &mut |l| println!("{l}")).await?;
-            drive(&engine, handed).await?
+            let mut asker = get.asks().then(Asker::terminal);
+            let say = &mut |l| println!("{l}");
+            match add(&app, &engine, &get.add, asker.as_mut(), say).await? {
+                // Every link skipped: what waits in the queue was not asked for.
+                0 => ExitCode::SUCCESS,
+                _ => drive(&engine, handed).await?,
+            }
         }
         Cmd::Add(args) => {
-            add(&app, &engine, &args, &mut |l| println!("{l}")).await?;
+            add(&app, &engine, &args, None, &mut |l| println!("{l}")).await?;
             println!("start with:  reelgene run");
             ExitCode::SUCCESS
         }
@@ -309,9 +370,9 @@ async fn dispatch(cmd: Cmd) -> Result<ExitCode, String> {
 /// waits until it is closed.
 async fn hand_over(data_dir: &Path, cmd: &Cmd) -> Result<ExitCode, String> {
     let running = OpenError::Running(data_dir.to_owned()).to_string();
-    let (args, limited) = match cmd {
-        Cmd::Get(get) => (&get.add, get.limit.is_some()),
-        Cmd::Add(args) => (args, false),
+    let (args, limited, asks) = match cmd {
+        Cmd::Get(get) => (&get.add, get.limit.is_some(), get.asks()),
+        Cmd::Add(args) => (args, false, false),
         _ => {
             return Err(format!(
                 "{running}\n(links still work: `reelgene add URL` passes them to it)"
@@ -345,6 +406,18 @@ async fn hand_over(data_dir: &Path, cmd: &Cmd) -> Result<ExitCode, String> {
         })
         .collect();
     let count = links.len();
+    if asks {
+        // Its window asks, as it does for the browser extension's Download.
+        let download = handoff::Request::Download {
+            links: links.clone(),
+        };
+        let reply = handoff::send(&endpoint, &download).await;
+        if matches!(reply, Ok(Reply { ok: true, .. })) {
+            println!("{}", ask::words().handed);
+            return Ok(ExitCode::SUCCESS);
+        }
+        // One older than that request reads them as it always did.
+    }
     match handoff::send(&endpoint, &handoff::request(links)).await {
         Ok(Reply { ok: true, .. }) => {
             println!(
@@ -521,12 +594,15 @@ async fn change(engine: &Engine, cmd: Command) -> Result<ExitCode, String> {
 
 /// Queue the links, telling `say` about each one queued: the terminal, or
 /// nobody when the browser started reelgene (stdout is its message pipe).
+/// With `ask`, which videos and qualities is asked where there is a choice.
+/// How many jobs were queued: none for a link the user skipped.
 pub async fn add(
     app: &App,
     engine: &Engine,
     args: &AddArgs,
+    mut ask: Option<&mut Asker<'_>>,
     say: &mut dyn FnMut(String),
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let out = match &args.out {
         Some(p) => std::path::absolute(p).map_err(|e| format!("{}: {e}", p.display()))?,
         None => app.download_dir(),
@@ -542,12 +618,16 @@ pub async fn add(
         .map(|h| parse_header(h))
         .collect::<Result<Vec<_>, _>>()?;
 
+    let mut queued = 0;
     for raw in &args.urls {
         let url = Url::parse(raw.trim()).map_err(|_| format!("not a link: {raw}"))?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(format!(
                 "only http and https links can be downloaded: {raw}"
             ));
+        }
+        if let Some(ask) = &mut ask {
+            ask.reading(&net::redact(&url));
         }
         let mut found = engine
             .discover(&url, args.resolver.as_deref())
@@ -563,11 +643,27 @@ pub async fn add(
         }
         // Which quality the download gets, and how big, to say so.
         let options = engine.qualities(&url, &found).await.unwrap_or_default();
-        let note = reelgene_core::engine::choose(&options, quality)
-            .map(|q| q.note())
-            .unwrap_or_default();
+        let chosen = reelgene_core::engine::choose(&options, quality);
+        let mut selection = selection.clone();
+        let mut picked = Vec::new();
+        if let Some(ask) = &mut ask {
+            let default = chosen.and_then(|c| options.iter().position(|o| o == c));
+            match choices(ask, &found.found, &options, default.unwrap_or(0))
+                .map_err(|e| e.to_string())?
+            {
+                None => {
+                    ask.skipped();
+                    continue;
+                }
+                Some((episodes, qualities)) => {
+                    selection = episodes.map(|e| e.into_iter().map(|n| n..=n).collect());
+                    picked = qualities;
+                }
+            }
+        }
         let mut job = found.into_job(url.clone(), out.clone());
-        job.note = note;
+        job.quality = quality;
+        job.note = chosen.map(|q| q.note()).unwrap_or_default();
         if let Some(t) = &args.title {
             job.retitle(t.clone());
         }
@@ -578,26 +674,64 @@ pub async fn add(
                 return Err(format!("none of the {total} episodes match --episodes"));
             }
         }
-        job.quality = quality;
         job.template = match &args.template {
             Some(t) => t.clone(),
             None => app.settings.template_for(job.is_single()).to_owned(),
         };
         let (count, title) = (job.episodes.len(), job.title.clone());
         let items = Items::of(&job.episodes);
-        let id = engine.add(job).await.map_err(|e| e.to_string())?;
-        let told = told(note, (total > 1).then_some(items))
-            .map(|t| format!(" ({t})"))
-            .unwrap_or_default();
-        say(format!(
-            "queued [{}] {title}: {count} of {total} {}{}{told}  →  {}",
-            id.0,
-            noun(items),
-            if total == 1 { "" } else { "s" },
-            out.display()
-        ));
+        let several = picked.len() > 1;
+        let jobs: Vec<NewJob> = match picked.is_empty() {
+            true => vec![job],
+            false => picked.iter().map(|q| q.job(job.clone(), several)).collect(),
+        };
+        for job in jobs {
+            let told = told(job.note, (total > 1).then_some(items))
+                .map(|t| format!(" ({t})"))
+                .unwrap_or_default();
+            let id = engine.add(job).await.map_err(|e| e.to_string())?;
+            queued += 1;
+            say(format!(
+                "queued [{}] {title}: {count} of {total} {}{}{told}  →  {}",
+                id.0,
+                noun(items),
+                if total == 1 { "" } else { "s" },
+                out.display()
+            ));
+        }
     }
-    Ok(())
+    Ok(queued)
+}
+
+/// Episodes by number, and qualities: `None` or empty where there was no
+/// choice to make.
+type Choices = (Option<Vec<i64>>, Vec<QualityOption>);
+
+/// Ask what there is to choose; `None` when the user skips the link.
+fn choices(
+    ask: &mut Asker<'_>,
+    found: &Discovered,
+    options: &[QualityOption],
+    default: usize,
+) -> std::io::Result<Option<Choices>> {
+    let several = found.episodes.len() > 1;
+    let mut episodes = None;
+    if several {
+        episodes = ask.episodes(found)?;
+        if episodes.is_none() {
+            return Ok(None);
+        }
+    }
+    let mut qualities = Vec::new();
+    if options.len() > 1 {
+        // The list of videos named it already.
+        let title = (!several).then_some(found.title.as_str());
+        match ask.qualities(title, options, default, several)? {
+            Some(q) => qualities = q,
+            None => return Ok(None),
+        }
+    }
+    Ok(Some((episodes, qualities)))
 }
 
 /// Run the queue to the end, drawing progress. Ctrl-C stops cleanly.
@@ -1190,7 +1324,6 @@ fn parse_selection(s: &str) -> Result<Vec<RangeInclusive<i64>>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
 
     #[test]
     fn cli_definition_is_valid() {

@@ -380,7 +380,9 @@ async fn queue(links: Vec<Given>) -> Result<Answer, String> {
                 .map(|(k, v)| format!("{k}: {v}"))
                 .collect(),
         };
-        result = cli::add(&app, &engine, &args, &mut |line| log::info!("{line}")).await;
+        result = cli::add(&app, &engine, &args, None, &mut |line| log::info!("{line}"))
+            .await
+            .map(drop);
         if result.is_err() {
             break;
         }
