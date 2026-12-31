@@ -164,6 +164,10 @@ data folder. While one runs (the window, or `reelgene get` / `run`),
 with `--title` and `-H` headers; other options such as `-o` cannot be passed
 that way, and other commands wait for it to close (`doctor` always works).
 
+Put links in quotes: most shells give a `&` in one a meaning of its own.
+The videos of a post are downloaded from the post's address; its pictures only
+through [the browser extension](#a-posts-pictures), or each by its own link.
+
 Headers given with `-H` are saved with the job, because a resume needs them
 too; do not pass anything you would not keep on disk.
 
