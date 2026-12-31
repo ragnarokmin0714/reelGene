@@ -305,8 +305,8 @@ export function hostTrouble(text) {
   return null;
 }
 
-/// What the popup says once reelgene took a link (`add`'s answer): the
-/// button's word and the note under it. reelgene's window names the video
+/// What the popup says once reelgene took a link (`add`'s answer), under the
+/// button: a word for it and what comes next. reelgene's window names the video
 /// first, open now, starting for it, or the next time it opens; a program
 /// built without the window (or older than this) queues it instead.
 export function sent(reply) {
@@ -319,8 +319,8 @@ export function sent(reply) {
 /// As `sent`, for a page's address: an open reelgene has the page to read
 /// before it has anything to show, and may find no video there.
 export function sentPage(reply) {
-  const [label, note] = sent(reply);
-  return [label, note === "openedNote" ? "readingNote" : note];
+  const [word, note] = sent(reply);
+  return [word, note === "openedNote" ? "readingNote" : note];
 }
 
 // Pictures one post may bring (`handoff::MAX_PICTURES`).
@@ -338,8 +338,8 @@ export function postMessage(page, title, pictures) {
 /// As `sent`, for a post's pictures: the window shows them before they are
 /// queued.
 export function sentPost(reply) {
-  const [label, note] = sent(reply);
-  return [label, note === "openedNote" ? "postOpenedNote" : note];
+  const [word, note] = sent(reply);
+  return [word, note === "openedNote" ? "postOpenedNote" : note];
 }
 
 // reelgene's version as the manifest spells it (`browser::extension_version`):

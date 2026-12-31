@@ -347,7 +347,11 @@ headers, so it is read exactly as a pasted one: a site whose master playlist
 refuses reelgene has its picture and sound listed as two videos that nothing
 in them ties together, and one that plays `.m4s` pieces lists nothing, while
 yt-dlp, asked by the page, knows both. Not guessed from equal lengths: two
-episodes can run as long. Never a localhost port. Only the request's `Referer`
+episodes can run as long. A button that sent something offers it again
+(`sends`; Roger, 2026-12-31): it used to lock as "Sent" until the popup was
+opened anew, so a window closed by mistake seemed lost. What was sent is said
+in the note under it (`took`), and for a second it takes no press, as a double
+click would open two windows. Never a localhost port. Only the request's `Referer`
 and `Origin` travel with it (read with `extraHeaders`), never cookies or
 `Authorization`: those would be session credentials stored in the queue,
 and replaying a site's sign-in is not reelgene's business. The extension's

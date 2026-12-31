@@ -6,7 +6,7 @@ import { postMessage, sentPost } from "./sniff.js";
 
 const $ = (id) => document.getElementById(id);
 
-export async function pictures({ api, t, ask, tab }) {
+export async function pictures({ api, t, ask, tab, took, PAUSE }) {
   if (!/^https?:/.test(tab?.url || "")) return;
   const run = async (what) => {
     const [got] = await api.scripting.executeScript({ target: { tabId: tab.id }, ...what });
@@ -94,6 +94,8 @@ export async function pictures({ api, t, ask, tab }) {
       r.box.setAttribute("aria-label", t("pictureLabel", String(rows.indexOf(r) + 1)));
     });
     const button = $("send-pictures");
+    // "Sent" was said of the pictures ticked then.
+    if (button.className === "done") say("");
     button.className = "";
     button.disabled = chosen.length === 0;
     button.textContent = t("downloadPictures", String(chosen.length));
@@ -108,14 +110,16 @@ export async function pictures({ api, t, ask, tab }) {
     button.disabled = true;
     button.textContent = t("sending");
     const reply = await ask(message);
-    if (!reply.ok) {
-      count();
-      return say(reply.error, true);
-    }
-    const [label, note] = sentPost(reply);
+    count();
+    if (!reply.ok) return say(reply.error, true);
+    took($("picture-note"), ...sentPost(reply));
+    // Others ticked while it was sent: not what "again" would send.
+    const now = ticked();
+    if (now.length !== chosen.length || now.some((r, i) => r.picture !== chosen[i])) return;
     button.className = "done";
-    button.textContent = t(label);
-    say(t(note));
+    button.textContent = t("downloadPicturesAgain", String(chosen.length));
+    button.disabled = true;
+    setTimeout(() => { button.disabled = ticked().length === 0; }, PAUSE);
   }
 
   if (found) show(found);

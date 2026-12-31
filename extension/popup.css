@@ -86,9 +86,9 @@ button {
   cursor: pointer;
 }
 button:disabled { opacity: .55; cursor: default; }
-button.done { background: transparent; color: var(--ok); padding: 5px 4px; }
 .note { grid-column: 2 / 4; font-size: 11px; color: var(--muted); }
 .note.bad { color: var(--bad); }
+.note b { color: var(--ok); font-weight: 600; }
 .empty { margin: 0; padding: 28px 20px 30px; text-align: center; color: var(--muted); }
 .measuring { margin: 8px 14px 0; font-size: 11px; color: var(--muted); }
 .aside { margin: 0 8px 8px; border-top: 1px solid var(--line); }
@@ -111,7 +111,9 @@ button.done { background: transparent; color: var(--ok); padding: 5px 4px; }
 /* In reach however many pictures there are. */
 .foot { position: sticky; bottom: 0; z-index: 2; padding: 10px 0 14px; background: var(--bg); }
 .foot:not(:has(> :not([hidden]))) { display: none; }
-button.plain { background: transparent; color: var(--accent); border: 1px solid var(--line); }
+/* Outlined: not the one to press next. A list's row keeps its height. */
+button.plain, button.done { background: transparent; color: var(--accent); border: 1px solid var(--line); }
+button.done { padding: 4px 11px; }
 #find-pictures { width: 100%; padding: 7px 12px; margin-bottom: 14px; }
 .picture-help { margin: 0 0 8px; font-size: 11px; color: var(--muted); }
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 0; }

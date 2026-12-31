@@ -273,11 +273,12 @@ and episode are taken from the page's title when it names one
 (`《劇名》第5集`, `Show - Episode 5`), the episode is otherwise counted on
 from the folder (or the last video), the file name can be typed over, and a
 video in several qualities offers them, the settings' choice first. Nothing
-is downloaded until **Add to the queue**. The `Referer` and `Origin` the
-browser sent go with it, which servers often check before they hand out a
-video. If reelgene is closed, the extension starts it, and the same
-**Download** window opens; should it not start, the window opens the next
-time you open reelgene. Nothing is queued before you add it there.
+is downloaded until **Add to the queue**. Closed that window by mistake? The
+button now says **Download again** and opens it once more. The `Referer` and
+`Origin` the browser sent go with it, which servers often check before they
+hand out a video. If reelgene is closed, the extension starts it, and the
+same **Download** window opens; should it not start, the window opens the
+next time you open reelgene. Nothing is queued before you add it there.
 
 **Let reelgene read this page**, under the list, hands over the page's
 address instead, the same as pasting it into reelgene. Use it when a site

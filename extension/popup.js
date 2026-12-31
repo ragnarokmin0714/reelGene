@@ -94,27 +94,43 @@ async function showLastPlace() {
 /// Playlists reelgene is asked to measure: the newest ones.
 const MAX_MEASURE = 20;
 
+/// How long a button that sent something cannot be pressed again: the second
+/// click of a double one would open a second window.
+const PAUSE = 1000;
+
+/// What reelgene took, in the note under its button: the button itself offers
+/// to send again, so the word for it (Sent, Queued) stands out here.
+function took(note, word, more) {
+  const mark = document.createElement("b");
+  mark.textContent = `✓ ${t(word)}`;
+  note.className = "note";
+  note.replaceChildren(mark, ` ${t(more)}`);
+  note.hidden = false;
+}
+
 /// Hand `link` to reelgene when `button` is pressed, and say in `note` how
-/// that went (`said`: the words for reelgene's answer).
-function sends(button, note, link, said) {
-  const label = button.textContent;
+/// that went (`said`: the words for reelgene's answer). It then reads `again`
+/// and works once more: reelgene's window can be closed by mistake, or the
+/// button pressed by one, and nothing is downloaded before that window is
+/// confirmed.
+function sends(button, note, link, said, again) {
   button.addEventListener("click", async () => {
+    const label = button.textContent;
     button.disabled = true;
     button.textContent = t("sending");
     const reply = await ask({ cmd: "add", links: [link] });
     if (reply.ok) {
-      const [word, more] = said(reply);
       button.className = "done";
-      button.textContent = t(word);
-      note.className = "note";
-      note.textContent = t(more);
+      button.textContent = again;
+      took(note, ...said(reply));
+      setTimeout(() => { button.disabled = false; }, PAUSE);
     } else {
       button.disabled = false;
       button.textContent = label;
       note.className = "note bad";
       note.textContent = reply.error;
+      note.hidden = false;
     }
-    note.hidden = false;
   });
 }
 
@@ -126,7 +142,7 @@ function sends(button, note, link, said) {
 function readPage(tabUrl) {
   const url = pageToRead(tabUrl);
   if (!url) return;
-  sends($("read-page"), $("page-note"), { url }, sentPage);
+  sends($("read-page"), $("page-note"), { url }, sentPage, t("readAgain"));
   $("page").hidden = false;
 }
 
@@ -159,7 +175,7 @@ function row(link, judged) {
   note.className = "note";
   note.hidden = true;
   const { url, title, referer, origin } = link;
-  sends(button, note, { url, title, referer, origin }, sent);
+  sends(button, note, { url, title, referer, origin }, sent, t("downloadAgain"));
   li.append(kind, what, button, note);
   return li;
 }
@@ -194,7 +210,7 @@ async function main() {
   showEarlier(earlier);
   $("empty").hidden = links.length > 0;
   readPage(tab?.url || "");
-  pictures({ api, t, ask, tab }).catch(console.error);
+  pictures({ api, t, ask, tab, took, PAUSE }).catch(console.error);
   const hello = await ask({ cmd: "hello" });
   showStatus(hello);
   const newest = links
